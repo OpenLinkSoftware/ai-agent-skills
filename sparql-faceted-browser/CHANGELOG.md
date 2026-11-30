@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.3 — 2026-11-30
+
+- **New preset: OpenLink GeoSPARQL demo** (`geosparql.demo.openlinksw.com/sparql`, Virtuoso), in the Featured group.
+  LinkedGeoData (OpenStreetMap) and GeoNames features with coordinates. Starter types City, GeoNames feature and
+  Amenity; searches Benin City, Lagos, Brussels; entities Benin City (LinkedGeoData and GeoNames) and Lagos.
+- **`gn:name` is a label property**, so GeoNames features show their names instead of a CURIE.
+- **Map tab no longer goes blank** on a view whose state has no `pg` object (a set opened from a starter type sample):
+  it read `nav.pg.map` without the `(nav.pg || {})` guard the other views use.
+
 ## 1.1.2 — 2026-11-10
 
 - **Edges (properties) in the Advanced controls.** 1.1.1 put edge filtering only in the Settings panel behind the gear,
