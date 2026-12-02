@@ -22,17 +22,21 @@
 #   -o <org>            Organization
 #   -c <country>        2-letter ISO country code
 #   -s <state>          State/province
-#   -p <password>       PKCS#12 password (default: youid)
+#   -p <password>       PKCS#12 password (default: YOUID_P12_PASSWORD, otherwise compatibility default)
 #   -b <base_url>       Base URL for generated artifact IRIs (default: file:///path/to/output/)
 #   -d <output_dir>     Output directory (default: ./youid-output)
 #   -P <photo_url>      Photo URL (default: photo_130x145.jpg)
 #   -u <pdp_url>        Personal profile page URL
 #   -S <pim_storage>    Storage URL
 #   -T <style>          Identity card template style: default, premium, dark (default: default)
-#   -V <days>           Certificate validity in days (default: 365 = 1 year)
+#   -V <days>           Required selected duration in days (or use -L)
+#   -L <months>         Required selected duration in calendar months (or use -V)
 #   -f <data_json>      Path to additional JSON data (for social relations, OPAL settings, etc.)
-#   -M <cert_type>      Certificate type: self-signed, letsencrypt, zerossl (default: self-signed)
+#   -M <cert_type>      Certificate type: self-signed, direct-self-signed, local-ca, letsencrypt, zerossl (default: self-signed)
 #   -D <domain>         ACME domain (for letsencrypt/zerossl; default: extracted from WebID)
+#   -A <ca_p12>        Existing local CA bundle (local-ca mode)
+#   -F <file>          Existing CA bundle password file (or YOUID_CA_PASSWORD)
+#   -U <ca_url>        Explicit CSR-signing service URL (local-ca mode)
 #   -Z <zerossl_key>    ZeroSSL API key (required for zerossl mode)
 #
 set -euo pipefail
@@ -48,21 +52,24 @@ ORG=""
 COUNTRY=""
 STATE=""
 TITLE=""
-PASSWORD="youid"
+PASSWORD="${YOUID_P12_PASSWORD:-youid}"
 BASE_URL=""
 OUT_DIR="$(pwd)/youid-output"
 PHOTO_URL="photo_130x145.jpg"
 PDP_URL=""
 PIM_STORAGE=""
 STYLE="default"
-VALIDITY_DAYS="365"
+VALIDITY_DAYS=""
 EXTRA_DATA=""
 CHAT_CONFIG="virtuoso-support-assistant-config"
 CERT_TYPE="self-signed"
 ACME_DOMAIN=""
 ZEROSSL_API_KEY=""
+CA_P12=""
+CA_PASSWORD_FILE=""
+CA_URL=""
 
-while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:h" opt; do
+while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:A:F:U:L:h" opt; do
     case $opt in
         n) NAME="$OPTARG" ;;
         w) WEBID="$OPTARG" ;;
@@ -79,11 +86,15 @@ while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:h" opt; do
         S) PIM_STORAGE="$OPTARG" ;;
         T) STYLE="$OPTARG" ;;
         V) VALIDITY_DAYS="$OPTARG" ;;
+        L) VALIDITY_DAYS="months:$OPTARG" ;;
         f) EXTRA_DATA="$OPTARG" ;;
         C) CHAT_CONFIG="$OPTARG" ;;
         M) CERT_TYPE="$OPTARG" ;;
         D) ACME_DOMAIN="$OPTARG" ;;
         Z) ZEROSSL_API_KEY="$OPTARG" ;;
+        A) CA_P12="$OPTARG" ;;
+        F) CA_PASSWORD_FILE="$OPTARG" ;;
+        U) CA_URL="$OPTARG" ;;
         h) echo "Usage: $0 -n <name> -w <webid> [-t title] [-e email] [-o org] [-c country] [-s state] [-p password] [-b base_url] [-d out_dir] [-P photo_url] [-u pdp_url] [-S pim_storage] [-T style] [-V validity_days] [-f extra.json] [-C chat_config] [-M cert_type] [-D acme_domain] [-Z zerossl_api_key]"
            exit 0 ;;
         *) echo "Unknown option -$opt"; exit 1 ;;
@@ -95,7 +106,7 @@ if [ -z "$NAME" ] || [ -z "$WEBID" ]; then
     exit 1
 fi
 
-if [ "$CERT_TYPE" != "self-signed" ]; then
+if [ "$CERT_TYPE" = "letsencrypt" ] || [ "$CERT_TYPE" = "zerossl" ]; then
     if [ -z "$ACME_DOMAIN" ]; then
         ACME_DOMAIN=$(echo "$WEBID" | python3 -c "
 import sys, urllib.parse
@@ -110,28 +121,26 @@ print(parsed.hostname or '')
     fi
 fi
 
+if [ -z "$VALIDITY_DAYS" ]; then
+    echo "Error: elicit duration, then supply -V days or -L calendar_months" >&2; exit 1
+fi
 mkdir -p "$OUT_DIR"
 
 # Step 1: Generate certificate
 echo "=== Step 1: Generating X.509 Certificate (type: ${CERT_TYPE}) ==="
-if [ "$CERT_TYPE" = "self-signed" ]; then
-    "$SCRIPT_DIR/generate_certificate.sh" \
-        "$NAME" "$WEBID" "$EMAIL" "$ORG" "$COUNTRY" "$STATE" "$PASSWORD" "$OUT_DIR" "$VALIDITY_DAYS"
-else
-    "$SCRIPT_DIR/generate_certificate.sh" \
-        --mode "$CERT_TYPE" \
-        --common-name "$NAME" \
-        --webid "$WEBID" \
-        --email "$EMAIL" \
-        --org "$ORG" \
-        --country "$COUNTRY" \
-        --state "$STATE" \
-        --password "$PASSWORD" \
-        --output-dir "$OUT_DIR" \
-        --validity-days "$VALIDITY_DAYS" \
-        --acme-domain "$ACME_DOMAIN" \
-        --acme-email "$EMAIL" \
-        $( [ -n "$ZEROSSL_API_KEY" ] && echo "--zerossl-api-key $ZEROSSL_API_KEY" )
+CERT_ARGS=(--mode "$CERT_TYPE" --common-name "$NAME" --webid "$WEBID"
+    --email "$EMAIL" --org "$ORG" --country "$COUNTRY" --state "$STATE"
+    --output-dir "$OUT_DIR" --validity-days "$VALIDITY_DAYS")
+if [ -n "$CA_P12" ]; then CERT_ARGS+=(--ca-p12 "$CA_P12"); fi
+if [ -n "$CA_PASSWORD_FILE" ]; then CERT_ARGS+=(--ca-password-file "$CA_PASSWORD_FILE"); fi
+if [ -n "$CA_URL" ]; then CERT_ARGS+=(--ca-url "$CA_URL"); fi
+if [ "$CERT_TYPE" = "letsencrypt" ] || [ "$CERT_TYPE" = "zerossl" ]; then
+    CERT_ARGS+=(--acme-domain "$ACME_DOMAIN" --acme-email "$EMAIL")
+    if [ -n "$ZEROSSL_API_KEY" ]; then CERT_ARGS+=(--zerossl-api-key "$ZEROSSL_API_KEY"); fi
+fi
+YOUID_P12_PASSWORD="$PASSWORD" "$SCRIPT_DIR/generate_certificate.sh" "${CERT_ARGS[@]}"
+if [ "$CERT_TYPE" = "self-signed" ] || [ "$CERT_TYPE" = "direct-self-signed" ] || [ "$CERT_TYPE" = "local-ca" ]; then
+    YOUID_P12_PASSWORD="$PASSWORD" python3 "$SCRIPT_DIR/validate_credentials.py" "$OUT_DIR"
 fi
 
 # Step 2: Build template data
@@ -152,6 +161,8 @@ if not base_url.endswith('/'):
     base_url += '/'
 
 data['base_url'] = base_url
+if data.get('ca_cert_url') == 'ca.pem':
+    data['ca_cert_url'] = base_url + 'ca.pem'
 data['prof_url'] = base_url + 'profile.ttl'
 data['pubkey_url'] = base_url + 'public_key.ttl'
 data['cert_url'] = base_url + 'certificate.ttl'
@@ -198,6 +209,24 @@ with open('$TEMPLATE_DATA', 'w') as f:
 
 print(f'Template data written to {len(data)} variables')
 "
+
+# Supply optional display defaults required by the bundled templates.
+python3 - "$TEMPLATE_DATA" "$YOUID_DIR" <<'PYDEFAULTS'
+import base64, json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = json.loads(path.read_text())
+data.setdefault('subj_title', '')
+data.setdefault('ian', '')
+data.setdefault('pdp_url', '')
+data.setdefault('rel_header_html', '')
+data.setdefault('relList_html', '')
+photo = Path(sys.argv[2]) / 'assets' / 'photo_130x145.jpg'
+data.setdefault('photo_base64', base64.b64encode(photo.read_bytes()).decode() if photo.exists() else '')
+url = json.dumps(data['card_url']).replace('<', '\\u003c')
+data.setdefault('qr_card_img', '<div id="youid-profile-qr" aria-label="Identity card QR code"></div><script src="qrcode.js"></script><script>new QRCode(document.getElementById("youid-profile-qr"), {text:' + url + ', width:128, height:128});</script>')
+path.write_text(json.dumps(data, indent=2))
+PYDEFAULTS
 
 # Override STYLE from extra data JSON if present (allows profile_style in -f file)
 if python3 -c "import json; d=json.load(open('$TEMPLATE_DATA')); print(d.get('profile_style',''))" 2>/dev/null | grep -q '.'; then
@@ -295,6 +324,8 @@ for tpl in profile_rdfa.html \
             "$TPLDIR/$tpl.tpl" \
             "$TEMPLATE_DATA" \
             "$OUT/$tpl"
+    elif [ -f "$TPLDIR/$tpl" ]; then
+        cp "$TPLDIR/$tpl" "$OUT/$tpl"
     fi
 done
 
@@ -414,7 +445,7 @@ else
     echo "  Basic WebID Test: FAIL — Public key mismatch detected!"
     GATE_FAILED=1
 fi
-unset OUT_DIR MOD_REF EXP_REF
+unset MOD_REF EXP_REF
 
 # Step 6: WebID Delegation & Cert:Key Consistency Gate
 echo "=== Step 6: WebID Delegation & Cert:Key Consistency Gate ==="
@@ -739,7 +770,7 @@ echo "  Output: $OUT_DIR"
 ls -la "$OUT_DIR"/*.ttl "$OUT_DIR"/*.jsonld "$OUT_DIR"/*.html "$OUT_DIR"/*.vcf 2>/dev/null
 echo ""
 echo "  Certificate:     ${OUT_DIR}/cert.pem"
-echo "  PKCS#12:         ${OUT_DIR}/cert.p12 (password: ${PASSWORD})"
+echo "  PKCS#12:         ${OUT_DIR}/cert.p12 (password-protected)"
 echo "  Profile (TTL):   ${OUT_DIR}/profile.ttl"
 echo "  Identity Card:   ${OUT_DIR}/index.html (style: ${STYLE})"
 echo "  vCard:           ${OUT_DIR}/vcard.vcf"

@@ -2,17 +2,19 @@
 #
 # YouID Certificate Generator
 # Generates an X.509 certificate bound to a WebID URI (Subject Alternative Name).
-# Supports self-signed, Let's Encrypt, and ZeroSSL certificate types.
+# App-compatible personal CA + email certificate, direct self-signing, local CA, and ACME modes.
 # Outputs .pem, .crt (DER), .p12 files and cert_data.json with extracted fields.
 #
 # Usage (self-signed, positional args — backward compatible):
 #   ./generate_certificate.sh <common_name> <webid_uri> [email] [org] [country] [state] [password] [output_dir] [validity_days]
 #
 # Usage (named args, all modes):
-#   ./generate_certificate.sh --mode self-signed|letsencrypt|zerossl \
+#   ./generate_certificate.sh --mode self-signed|direct-self-signed|local-ca|letsencrypt|zerossl \
 #       --common-name <name> --webid <uri> \
 #       [--email <email>] [--org <org>] [--country <country>] [--state <state>] \
 #       [--password <password>] [--output-dir <dir>] [--validity-days <days>] \
+#       [--key-type rsa|ed25519]   (ed25519: self-signed only; required for Cloudflare Web Bot Auth) \
+#       [--password-file <file>] [--ca-p12 <file>] [--ca-password-file <file>] [--ca-url <url>] \
 #       [--acme-domain <domain>] [--acme-email <email>] [--zerossl-api-key <key>] \
 #       [--acme-staging]
 #
@@ -21,7 +23,10 @@
 #   {output_dir}/cert.crt        — DER-encoded X.509 certificate
 #   {output_dir}/cert.p12        — PKCS#12 bundle (cert + key, password-protected)
 #   {output_dir}/cert_data.json  — Extracted fields for template filling
-#   {output_dir}/ca.cer          — CA certificate (ACME modes only)
+#   {output_dir}/ca.pem, ca.cer  — public issuer chain (email self-signed / local-ca)
+#   {output_dir}/ca.p12          — separate new personal CA credential (email self-signed only)
+#   {output_dir}/cert-chain.pem  — personal certificate plus issuer chain
+#   {output_dir}/ca.cer          — public CA certificate (ACME modes)
 #
 set -euo pipefail
 
@@ -38,13 +43,18 @@ EMAIL=""
 ORG=""
 COUNTRY=""
 STATE=""
-PASSWORD="youid"
+PASSWORD="${YOUID_P12_PASSWORD:-youid}"
 OUT_DIR="./youid-output"
-VALIDITY_DAYS="365"
+VALIDITY_DAYS=""
 ACME_DOMAIN=""
 ACME_EMAIL=""
 ZEROSSL_API_KEY=""
 ACME_STAGING=0
+KEY_TYPE="rsa"
+CA_P12=""
+CA_PASSWORD_FILE=""
+CA_URL=""
+PASSWORD_FILE=""
 
 # ---- Parse arguments ----
 if [ $# -eq 0 ]; then
@@ -68,11 +78,17 @@ if [[ "$1" == --* ]]; then
             --password) PASSWORD="$2"; shift 2 ;;
             --output-dir) OUT_DIR="$2"; shift 2 ;;
             --validity-days) VALIDITY_DAYS="$2"; shift 2 ;;
+            --validity-months) VALIDITY_DAYS="months:$2"; shift 2 ;;
+            --password-file) PASSWORD_FILE="$2"; shift 2 ;;
+            --ca-p12) CA_P12="$2"; shift 2 ;;
+            --ca-password-file) CA_PASSWORD_FILE="$2"; shift 2 ;;
+            --ca-url) CA_URL="$2"; shift 2 ;;
+            --key-type) KEY_TYPE="$2"; shift 2 ;;
             --acme-domain) ACME_DOMAIN="$2"; shift 2 ;;
             --acme-email) ACME_EMAIL="$2"; shift 2 ;;
             --zerossl-api-key) ZEROSSL_API_KEY="$2"; shift 2 ;;
             --acme-staging) ACME_STAGING=1; shift ;;
-            --help|-h) echo "Usage: ..."; exit 0 ;;
+            --help|-h) sed -n '8,31p' "$0"; exit 0 ;;
             *) echo "Unknown option: $1"; exit 1 ;;
         esac
     done
@@ -84,19 +100,47 @@ else
     ORG="${4:-}"
     COUNTRY="${5:-}"
     STATE="${6:-}"
-    PASSWORD="${7:-youid}"
+    PASSWORD="${7:-${YOUID_P12_PASSWORD:-youid}}"
     OUT_DIR="${8:-./youid-output}"
-    VALIDITY_DAYS="${9:-365}"
+    VALIDITY_DAYS="${9:-}"
     MODE="self-signed"
 fi
 
 # ---- Validation ----
+if [ -n "$PASSWORD_FILE" ]; then
+    PASSWORD=$(cat "$PASSWORD_FILE")
+fi
+if [ -z "$VALIDITY_DAYS" ]; then
+    echo "Error: elicit certificate duration and supply --validity-days or --validity-months" >&2; exit 1
+fi
+LIFETIME_NUMBER="${VALIDITY_DAYS#months:}"
+case "$LIFETIME_NUMBER" in
+    ''|*[!0-9]*|0) echo "Error: duration must be a positive integer" >&2; exit 1 ;;
+esac
+
+case "$MODE" in
+    self-signed|direct-self-signed|local-ca|letsencrypt|zerossl) ;;
+    *) echo "Error: unknown certificate mode" >&2; exit 1 ;;
+esac
+if [ "$MODE" != "local-ca" ] && { [ -n "$CA_P12" ] || [ -n "$CA_URL" ] || [ -n "$CA_PASSWORD_FILE" ]; }; then
+    echo "Error: CA inputs require local-ca mode" >&2; exit 1
+fi
+
 if [ -z "$CN" ] || [ -z "$WEBID" ]; then
     echo "Error: --common-name and --webid are required"
     exit 1
 fi
 
-if [ "$MODE" != "self-signed" ]; then
+if [ "$KEY_TYPE" != "rsa" ] && [ "$KEY_TYPE" != "ed25519" ]; then
+    echo "Error: --key-type must be rsa or ed25519"
+    exit 1
+fi
+if [ "$KEY_TYPE" = "ed25519" ] && [ "$MODE" != "self-signed" ] && [ "$MODE" != "direct-self-signed" ]; then
+    echo "Error: --key-type ed25519 is supported for --mode self-signed only"
+    exit 1
+fi
+
+if [ "$MODE" = "letsencrypt" ] || [ "$MODE" = "zerossl" ]; then
     if [ -z "$ACME_DOMAIN" ]; then
         ACME_DOMAIN=$(echo "$WEBID" | python3 -c "
 import sys, urllib.parse
@@ -141,33 +185,26 @@ fi
 echo "Generating X.509 certificate (mode: ${MODE})..."
 echo "  Subject: ${SUBJ}"
 echo "  WebID SAN: ${WEBID}"
-echo "  Valid for: ${VALIDITY_DAYS} days ($((VALIDITY_DAYS / 365)) years)"
+echo "  Requested duration: ${VALIDITY_DAYS} (plain number = days; months:N = calendar months)"
 
 CA_CERT_URL=""
 
 case "$MODE" in
-    self-signed)
-        # ---- Self-signed certificate (original behavior) ----
-        echo "  Mode: self-signed"
-
-        openssl genrsa -out "${OUT_DIR}/key.pem" 2048 2>/dev/null
-
-        openssl req -new -x509 -key "${OUT_DIR}/key.pem" -out "${OUT_DIR}/cert.pem" \
-            -days "${VALIDITY_DAYS}" \
-            -subj "${SUBJ}" \
-            -addext "subjectAltName=URI:${WEBID//#/\\#}" \
-            -addext "basicConstraints=critical,CA:FALSE" \
-            -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
-            -addext "nsComment=YouID Self-Signed Identity Certificate"
-
-        ISSUER="${SUBJ}"
+    self-signed|direct-self-signed|local-ca)
+        YOUID_P12_PASSWORD="$PASSWORD" python3 "$SCRIPT_DIR/certificate_backend.py" \
+            --mode "$MODE" --common-name "$CN" --webid "$WEBID" \
+            --email "$EMAIL" --org "$ORG" --country "$COUNTRY" --state "$STATE" \
+            --key-type "$KEY_TYPE" --days "$VALIDITY_DAYS" --output-dir "$OUT_DIR" \
+            --ca-p12 "$CA_P12" --ca-password-file "$CA_PASSWORD_FILE" --ca-url "$CA_URL"
+        ISSUER=$(openssl x509 -in "$OUT_DIR/cert.pem" -issuer -noout | sed 's/issuer=//')
+        if [ -f "$OUT_DIR/ca.pem" ]; then CA_CERT_URL="ca.pem"; fi
         ;;
 
     letsencrypt|zerossl)
         # ---- CA-signed certificate via ACME ----
         echo "  Mode: ${MODE}"
 
-        local acme_server
+        acme_server=""
         acme_server=$(get_acme_server "$MODE" "$ACME_STAGING")
 
         if [ "$ACME_STAGING" = "1" ]; then
@@ -186,10 +223,10 @@ case "$MODE" in
             "$WEBID"
 
         # Handle ZeroSSL EAB
-        local eab_kid=""
-        local eab_hmac=""
+        eab_kid=""
+        eab_hmac=""
         if [ "$MODE" = "zerossl" ] && [ -n "$ZEROSSL_API_KEY" ]; then
-            local eab_response
+            eab_response=""
             eab_response=$(zerossl_fetch_eab "$ZEROSSL_API_KEY")
             eab_kid=$(echo "$eab_response" | cut -d: -f1)
             eab_hmac=$(echo "$eab_response" | cut -d: -f2-)
@@ -235,7 +272,7 @@ esac
 openssl x509 -in "${OUT_DIR}/cert.pem" -outform DER -out "${OUT_DIR}/cert.crt"
 
 # Export PKCS#12 (key.pem exists for self-signed; kept for ACME modes)
-if [ -f "${OUT_DIR}/key.pem" ]; then
+if { [ "$MODE" = "letsencrypt" ] || [ "$MODE" = "zerossl" ]; } && [ -f "${OUT_DIR}/key.pem" ]; then
     openssl pkcs12 -export \
         -in "${OUT_DIR}/cert.pem" \
         -inkey "${OUT_DIR}/key.pem" \
@@ -268,10 +305,19 @@ DI_URI="urn:di:sha-256;${FP_256_NOCOLON}"
 VCARD_DIGEST_URI="data:text/plain;sha-256;${FP_256_NOCOLON}"
 
 # Modulus (hex)
-MODULUS=$(openssl x509 -in "${OUT_DIR}/cert.pem" -modulus -noout | sed 's/Modulus=//')
+# (RSA only — an Ed25519 cert has no modulus/exponent; publish its key as a JWK instead)
+if [ "$KEY_TYPE" = "rsa" ]; then
+    MODULUS=$(openssl x509 -in "${OUT_DIR}/cert.pem" -modulus -noout | sed 's/Modulus=//')
+else
+    MODULUS=""
+fi
 
 # Exponent (extract from cert, default 65537 for RSA)
-EXPONENT=$(openssl x509 -in "${OUT_DIR}/cert.pem" -text -noout | awk '/Exponent:/ {print $2}' || echo "65537")
+if [ "$KEY_TYPE" = "rsa" ]; then
+    EXPONENT=$(openssl x509 -in "${OUT_DIR}/cert.pem" -text -noout | awk '/Exponent:/ {print $2}' || echo "65537")
+else
+    EXPONENT=""
+fi
 
 # Serial number
 SERIAL=$(openssl x509 -in "${OUT_DIR}/cert.pem" -serial -noout | cut -d= -f2 | tr '[:upper:]' '[:upper:]')
@@ -282,11 +328,11 @@ NOT_AFTER=$(openssl x509 -in "${OUT_DIR}/cert.pem" -dates -noout | grep notAfter
 
 # Convert dates to ISO 8601
 if [[ "$OSTYPE" == "darwin"* ]]; then
-    DATE_BEFORE=$(date -j -f "%b %d %T %Y %Z" "${NOT_BEFORE}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_BEFORE}")
-    DATE_AFTER=$(date -j -f "%b %d %T %Y %Z" "${NOT_AFTER}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_AFTER}")
+    DATE_BEFORE=$(date -u -j -f "%b %d %T %Y %Z" "${NOT_BEFORE}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_BEFORE}")
+    DATE_AFTER=$(date -u -j -f "%b %d %T %Y %Z" "${NOT_AFTER}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_AFTER}")
 else
-    DATE_BEFORE=$(date -d "${NOT_BEFORE}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_BEFORE}")
-    DATE_AFTER=$(date -d "${NOT_AFTER}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_AFTER}")
+    DATE_BEFORE=$(date -u -d "${NOT_BEFORE}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_BEFORE}")
+    DATE_AFTER=$(date -u -d "${NOT_AFTER}" "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "${NOT_AFTER}")
 fi
 
 # Email hash
@@ -296,41 +342,45 @@ else
     PDP_MAIL_SHA1=""
 fi
 
-cat > "${OUT_DIR}/cert_data.json" << EOF
-{
-  "subj_name": $(echo "$CN" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),
-  "subj_email": $(echo "$EMAIL" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),
-  "subj_email_mailto": "mailto:${EMAIL}",
-  "subj_email_mailto_href": "<a href=\"mailto:${EMAIL}\">${EMAIL}</a>",
-  "subj_org": $(echo "$ORG" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),
-  "subj_country": $(echo "$COUNTRY" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),
-  "subj_state": $(echo "$STATE" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),
-  "webid": $(echo "$WEBID" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read().strip()))'),
-  "modulus": "${MODULUS}",
-  "exponent": "${EXPONENT}",
-  "serial": "${SERIAL}",
-  "subject": "${SUBJ}",
-  "issuer": "${ISSUER}",
-  "date_before": "${DATE_BEFORE}",
-  "date_after": "${DATE_AFTER}",
-  "fingerprint_hex": "${FINGERPRINT_HEX}",
-  "fingerprint_256_hex": "${FINGERPRINT_256_HEX}",
-  "fingerprint_ni": "${NI_URI}",
-  "fingerprint_di": "${DI_URI}",
-  "fingerprint_colon": "${FINGERPRINT_COLON}",
-  "vcard_digest_uri": "${VCARD_DIGEST_URI}",
-  "pdp_mail_sha1": "${PDP_MAIL_SHA1}",
-  "ca_cert_url": "${CA_CERT_URL}",
-  "cert_type": "${MODE}"
-}
-EOF
+export YOUID_META_subj_name="${CN}"
+export YOUID_META_subj_email="${EMAIL}"
+export YOUID_META_subj_org="${ORG}"
+export YOUID_META_subj_country="${COUNTRY}"
+export YOUID_META_subj_state="${STATE}"
+export YOUID_META_webid="${WEBID}"
+export YOUID_META_modulus="${MODULUS}"
+export YOUID_META_exponent="${EXPONENT}"
+export YOUID_META_serial="${SERIAL}"
+export YOUID_META_subject="${SUBJ}"
+export YOUID_META_issuer="${ISSUER}"
+export YOUID_META_date_before="${DATE_BEFORE}"
+export YOUID_META_date_after="${DATE_AFTER}"
+export YOUID_META_fingerprint_hex="${FINGERPRINT_HEX}"
+export YOUID_META_fingerprint_256_hex="${FINGERPRINT_256_HEX}"
+export YOUID_META_fingerprint_ni="${NI_URI}"
+export YOUID_META_fingerprint_di="${DI_URI}"
+export YOUID_META_fingerprint_colon="${FINGERPRINT_COLON}"
+export YOUID_META_vcard_digest_uri="${VCARD_DIGEST_URI}"
+export YOUID_META_pdp_mail_sha1="${PDP_MAIL_SHA1}"
+export YOUID_META_ca_cert_url="${CA_CERT_URL}"
+export YOUID_META_cert_type="${MODE}"
+export YOUID_META_key_type="${KEY_TYPE}"
+python3 - "$OUT_DIR/cert_data.json" <<'PYMETA'
+import os, json, sys, html
+data = {k.removeprefix('YOUID_META_'): v for k, v in os.environ.items() if k.startswith('YOUID_META_')}
+email = data['subj_email']
+data['subj_email_mailto'] = 'mailto:' + email
+data['subj_email_mailto_href'] = '<a href="mailto:' + html.escape(email, quote=True) + '">' + html.escape(email) + '</a>'
+with open(sys.argv[1], 'w') as f:
+    json.dump(data, f, indent=2)
+PYMETA
 
 echo ""
 echo "=== Certificate Generated Successfully ==="
 echo "  Mode:    ${MODE}"
 echo "  cert.pem:  ${OUT_DIR}/cert.pem"
 echo "  cert.crt:  ${OUT_DIR}/cert.crt"
-echo "  cert.p12:  ${OUT_DIR}/cert.p12 (password: ${PASSWORD})"
+echo "  cert.p12:  ${OUT_DIR}/cert.p12 (password-protected)"
 echo "  cert_data: ${OUT_DIR}/cert_data.json"
 if [ "$MODE" != "self-signed" ] && [ -f "${OUT_DIR}/ca.cer" ]; then
     echo "  ca.cer:    ${OUT_DIR}/ca.cer"
@@ -340,6 +390,7 @@ echo "Fingerprint (SHA-1):   ${FINGERPRINT_HEX}"
 echo "Fingerprint (SHA-256): ${FINGERPRINT_256_HEX}"
 echo "NI URI:               ${NI_URI}"
 echo "DI URI:               ${DI_URI}"
+if [ -f "$OUT_DIR/ca.p12" ]; then echo "  ca.p12:    $OUT_DIR/ca.p12 (password-protected CA private bundle)"; fi
 if [ -n "$CA_CERT_URL" ]; then
     echo "CA Cert URL:          ${CA_CERT_URL}"
 fi

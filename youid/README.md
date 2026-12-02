@@ -1,6 +1,8 @@
 # YouID Skill
 
-Generate, verify, and manage Web-scale verifiable digital identities (NetIDs) using semantic web standards — self-signed X.509 certificates, WebID profile documents (Turtle, JSON-LD, RDFa HTML), identity card HTML pages, vCard VCF, and complete linked-data identity bundles.
+Generate, verify, and manage Web-scale verifiable digital identities (NetIDs) using semantic web standards — personal CA + CA-signed S/MIME/WebID certificates (or explicit direct self-signing / local CA), WebID profile documents (Turtle, JSON-LD, RDFa HTML), identity card HTML pages, vCard VCF, and complete linked-data identity bundles.
+
+Credential-generation modes and CA import guidance: [references/credential-generation.md](references/credential-generation.md). Email-enabled generation now exports a separate protected companion CA bundle. Duration and units must be elicited before generation; there is no default.
 
 → Full specification: [SKILL.md](SKILL.md)  
 → Usage prompts: [examples/README.md](examples/README.md)
