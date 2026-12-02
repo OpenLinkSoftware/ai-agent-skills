@@ -91,6 +91,21 @@ CREATE TABLE DB.DBA.WEBLOG_SUBSCRIBER
 ;
 
 CREATE UNIQUE INDEX WEBLOG_SUBSCRIBER_UQ ON DB.DBA.WEBLOG_SUBSCRIBER (WS_DAV_COLLECTION, WS_EMAIL);
+-- One row per confirmation email the subscribe form sends: when, for which
+-- weblog, and a salted hash of who asked (never the address itself). It lets
+-- WEBLOG_NEWSLETTER_SUBSCRIBE limit how many a visitor, a weblog or a day may
+-- trigger. Rows older than two days are purged. Created here, and kept across
+-- upgrades (only WEBLOG_SUBSCRIBER is recreated by them).
+CREATE PROCEDURE DB.DBA.TMP_WEBLOG_SUBSCRIBE_LOG_TABLE ()
+{
+  declare exit handler for sqlstate '*' { return 0; };
+  exec ('CREATE TABLE DB.DBA.WEBLOG_SUBSCRIBE_LOG (WSL_ID INTEGER IDENTITY, WSL_AT DATETIME, WSL_COLL VARCHAR, WSL_SRC VARCHAR, PRIMARY KEY (WSL_ID))');
+  return 1;
+}
+;
+DB.DBA.TMP_WEBLOG_SUBSCRIBE_LOG_TABLE ();
+DROP PROCEDURE DB.DBA.TMP_WEBLOG_SUBSCRIBE_LOG_TABLE;
+commit work;
 -- Commit before the procedures below compile against the table: a client
 -- that runs the whole script as one transaction (Conductor's Interactive
 -- SQL) otherwise leaves it invisible to them -- "SQ200: No table
@@ -200,6 +215,9 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_BULK_HEADERS (IN dav_collection VARCHA
   msg_id := sprintf ('<%s@%s>', md5 (concat (coalesce (recipient_email, ''), cast (now () as varchar), cast (rnd (1000000000) as varchar), cast (rnd (1000000000) as varchar))), domain);
 
   hdrs := sprintf ('Message-ID: %s\r\nList-Id: %s\r\nPrecedence: bulk\r\nAuto-Submitted: auto-generated\r\n', msg_id, list_id);
+  -- The From header is stated here, not left for smtp_send to fill in from the
+  -- envelope sender: the two differ when weblog:newsletterBounceAddress is set.
+  hdrs := concat (sprintf ('From: %s <%s>\r\n', DB.DBA.WEBLOG_MIME_HEADER_TEXT (coalesce (from_name, 'Weblog Newsletter')), from_addr), hdrs);
   if (unsub_url is not null and trim (unsub_url) <> '')
     hdrs := hdrs || sprintf ('List-Unsubscribe: <%s>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n', trim (unsub_url));
 
@@ -239,7 +257,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_NOTIFY_ADMIN (IN dav_collection VARCHA
     '{{WEBLOG_TITLE}} admin: {{SUBJECT_SUFFIX}}', vector ('{{WEBLOG_TITLE}}', from_name, '{{SUBJECT_SUFFIX}}', subject_suffix));
   msg := sprintf ('Date: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n', date_rfc1123 (now ()), subj, body_text);
 
-  smtp_send (smtp_server, sprintf ('%s <%s>', from_name, from_addr), admin_email, msg);
+  smtp_send (smtp_server, DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (coll, from_name, from_addr), admin_email, msg);
   return 1;
 }
 ;
@@ -677,10 +695,141 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_NORMALIZE_COUNTRIES (IN dav_collection
 }
 ;
 
+-- Strict check for an address typed into the public subscribe form. The form
+-- is open to the whole internet and the value reaches the mail server and the
+-- subscriber list, so anything outside plain addresses is refused: whitespace,
+-- quotes, brackets, control characters (a CR/LF here is an SMTP command
+-- injection), a second @, over-long values, and names that can never receive
+-- mail (RFC 2606 / 6761 reserved: example.*, .test, .invalid, .localhost ...).
+-- Returns 1 for acceptable, 0 otherwise.
+CREATE PROCEDURE DB.DBA.WEBLOG_EMAIL_VALID (IN e VARCHAR)
+{
+  declare at_pos integer;
+  declare lp, dom, tld, m varchar;
+  if (e is null or not isstring (e)) return 0;
+  if (length (e) < 6 or length (e) > 254) return 0;
+  at_pos := strchr (e, '@');
+  if (at_pos is null or at_pos < 1) return 0;
+  if (strrchr (e, '@') <> at_pos) return 0;
+  lp := subseq (e, 0, at_pos);
+  dom := lower (subseq (e, at_pos + 1));
+  if (length (lp) > 64 or length (dom) < 4) return 0;
+  m := regexp_match ('[A-Za-z0-9._%+-]+', lp);
+  if (m is null or m <> lp) return 0;
+  if (strstr (lp, '..') is not null or subseq (lp, 0, 1) = '.' or subseq (lp, length (lp) - 1) = '.') return 0;
+  m := regexp_match ('([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z]{2,24}', dom);
+  if (m is null or m <> dom) return 0;
+  tld := subseq (dom, strrchr (dom, '.') + 1);
+  if (strstr ('|test|invalid|localhost|localdomain|example|local|internal|lan|home|corp|', concat ('|', tld, '|')) is not null) return 0;
+  if (strstr ('|example.com|example.org|example.net|', concat ('|', dom, '|')) is not null) return 0;
+  if (dom like '%.example.com' or dom like '%.example.org' or dom like '%.example.net') return 0;
+  return 1;
+}
+;
+
+-- The SMTP envelope sender ("MAIL FROM") for every message the weblog sends.
+-- Bounces go to the envelope sender, not to the From header, so
+-- weblog:newsletterBounceAddress lets a site send them to a mailbox made for
+-- that instead of its support address. Unset, it is the From address as before.
+CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (IN coll VARCHAR, IN from_name VARCHAR, IN from_addr VARCHAR)
+{
+  declare b varchar;
+  b := trim (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterBounceAddress', ''));
+  if (b = '' or strchr (b, '@') is null) b := from_addr;
+  return sprintf ('%s <%s>', from_name, b);
+}
+;
+
+-- A salted hash that stands for "who is asking", for the per-visitor limit.
+-- The raw address is never stored. Behind a proxy on this machine or network
+-- (a private address), the real client is the first X-Forwarded-For entry; a
+-- direct connection from the internet cannot spoof it.
+CREATE PROCEDURE DB.DBA.WEBLOG_SUBSCRIBE_SOURCE ()
+{
+  declare ip, xff, salt, ln varchar;
+  declare lines any;
+  declare i, c integer;
+  declare exit handler for sqlstate '*' { return 'unknown'; };
+  ip := http_client_ip ();
+  if (ip is null) ip := '';
+  if (ip like '127.%' or ip like '10.%' or ip like '192.168.%' or ip = '::1' or ip like '172.16.%' or ip like '172.17.%' or ip like '172.18.%' or ip like '172.19.%'
+      or ip like '172.2_.%' or ip like '172.30.%' or ip like '172.31.%')
+  {
+    lines := http_request_header ();
+    for (i := 0; i < length (lines); i := i + 1)
+    {
+      ln := cast (aref (lines, i) as varchar);
+      if (lower (subseq (ln, 0, 16)) = 'x-forwarded-for:')
+      {
+        xff := trim (replace (replace (subseq (ln, 16), chr (13), ''), chr (10), ''));
+        c := strchr (xff, ',');
+        if (c is not null) xff := trim (subseq (xff, 0, c));
+        if (xff <> '') ip := xff;
+      }
+    }
+  }
+  salt := registry_get ('weblog_subscribe_salt');
+  if (not isstring (salt) or length (salt) < 16)
+  {
+    salt := md5 (concat (uuid (), uuid ()));
+    registry_set ('weblog_subscribe_salt', salt);
+  }
+  return md5 (concat (salt, '|', ip));
+}
+;
+
+-- Delete confirmation requests nobody confirmed (default: after 3 days;
+-- weblog:newsletterPendingDays) and send-log rows older than two days. A
+-- pending row is only a request made in someone's name, so keeping it holds
+-- the address of a person who never agreed to be on the list.
+CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_PURGE_PENDING (IN dav_collection VARCHAR, IN days INTEGER := 0)
+{
+  declare coll varchar;
+  declare n integer;
+  coll := trim (dav_collection);
+  if (subseq (coll, length (coll) - 1) <> '/') coll := coll || '/';
+  if (days is null or days < 1)
+    days := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterPendingDays', '3'));
+  if (days is null or days < 1) days := 3;
+  n := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBER
+         where WS_DAV_COLLECTION = coll and WS_STATUS = 'pending' and WS_CONFIRMED_AT is null
+           and WS_SUBSCRIBED_AT < dateadd ('day', 0 - days, now ()));
+  delete from DB.DBA.WEBLOG_SUBSCRIBER
+   where WS_DAV_COLLECTION = coll and WS_STATUS = 'pending' and WS_CONFIRMED_AT is null
+     and WS_SUBSCRIBED_AT < dateadd ('day', 0 - days, now ());
+  delete from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_AT < dateadd ('day', -2, now ());
+  commit work;
+  return sprintf ('{"purged":%d,"older_than_days":%d}', n, days);
+}
+;
+
+-- Run the purge daily as a scheduled event (like WEBLOG_NEWSLETTER_SCHEDULE_DIGEST).
+CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SCHEDULE_PURGE (IN event_name VARCHAR, IN dav_collection VARCHAR, IN interval_minutes INTEGER := 1440)
+{
+  declare sql_text VARCHAR;
+  if (event_name is null or trim (event_name) = '')
+    SIGNAL ('22023', 'event_name is required');
+  if (interval_minutes is null or interval_minutes < 1)
+    interval_minutes := 1440;
+  if (strstr (dav_collection, chr (39)) is not null)
+    SIGNAL ('22023', 'dav_collection must not contain single quote');
+  sql_text := sprintf ('DB.DBA.WEBLOG_NEWSLETTER_PURGE_PENDING (''%s'')', dav_collection);
+  INSERT REPLACING DB.DBA.SYS_SCHEDULED_EVENT (SE_NAME, SE_START, SE_INTERVAL, SE_SQL)
+  VALUES (event_name, now (), interval_minutes, sql_text);
+  return sprintf ('{"ok":true,"event":"%V","interval_minutes":%d,"sql":"%V"}', event_name, interval_minutes, sql_text);
+}
+;
+
 CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, IN email VARCHAR, IN country VARCHAR, IN confirm_base_url VARCHAR)
 {
-  declare coll, tok, from_addr, from_name, confirm_base, public_route, smtp_server, subj, body, existing_status VARCHAR;
-  declare existing_count INTEGER;
+  declare coll, tok, from_addr, from_name, confirm_base, public_route, smtp_server, subj, body, existing_status, neutral, envelope, src, tripped VARCHAR;
+  declare existing_count, cap_h, cap_d, cap_s, n_h, n_d, n_s INTEGER;
+  declare existing_at DATETIME;
+  declare akey, last_alert, pkey, last_purge any;
+
+  -- One reply for "sent", "already subscribed" and "asked again a moment ago",
+  -- so the form cannot be used to find out who is on the list.
+  neutral := 'Almost there -- check your inbox and click the confirmation link.';
 
   coll := trim (dav_collection);
   if (subseq (coll, length (coll) - 1) <> '/') coll := coll || '/';
@@ -691,26 +840,93 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
   -- Lowercased, not just trimmed: WEBLOG_SUBSCRIBER_UQ's unique index is on
   -- the literal (WS_DAV_COLLECTION, WS_EMAIL) VARCHAR pair, so without this
   -- "John@x.com" and "john@x.com" would pass it as two distinct rows for
-  -- what is the same real address -- duplicate prevention belongs in the
-  -- key structure, not a runtime check, so every write path canonicalizes
-  -- to the same case the index actually compares.
+  -- what is the same real address.
   email := lower (trim (email));
-  if (email = '' or strchr (email, '@') is null or strchr (email, '.') is null)
+  -- Anything that is not a plain, deliverable address is refused BEFORE it is
+  -- stored or mailed (a scanner posted SQL-injection probes here on 2026-12-02
+  -- and each one was stored as a subscriber and sent a confirmation email).
+  if (DB.DBA.WEBLOG_EMAIL_VALID (email) = 0)
     return 'Please provide a valid email address.';
+
+  -- Housekeeping, at most once an hour: unconfirmed requests older than
+  -- weblog:newsletterPendingDays (default 3) are deleted.
+  pkey := concat ('weblog_subscribe_purge:', coll);
+  last_purge := registry_get (pkey);
+  if (not isstring (last_purge) or stringdate (last_purge) < dateadd ('hour', -1, now ()))
+  {
+    registry_set (pkey, datestring (now ()));
+    {
+      declare exit handler for sqlstate '*' { ; };
+      DB.DBA.WEBLOG_NEWSLETTER_PURGE_PENDING (coll);
+    }
+  }
 
   existing_count := 0;
   existing_status := null;
-  for (select WS_STATUS as _s from DB.DBA.WEBLOG_SUBSCRIBER
+  existing_at := null;
+  for (select WS_STATUS as _s, WS_SUBSCRIBED_AT as _at from DB.DBA.WEBLOG_SUBSCRIBER
         where WS_DAV_COLLECTION = coll and WS_EMAIL = email) do
   {
     existing_count := existing_count + 1;
     existing_status := _s;
+    existing_at := _at;
   }
 
   if (existing_count > 0 and existing_status = 'confirmed')
-    return 'You are already subscribed.';
+    return neutral;
 
-  tok := md5 (concat (email, cast (now () as varchar), cast (rnd (1000000000) as varchar), cast (rnd (1000000000) as varchar)));
+  -- The same address asked again within 15 minutes: the first email is still
+  -- on its way. Do not send another (nor rotate the token, which would kill
+  -- the link in it).
+  if (existing_count > 0 and existing_at is not null and existing_at > dateadd ('minute', -15, now ()))
+    return neutral;
+
+  -- Limits on how many confirmation emails can be triggered, all counted from
+  -- the send log. Real visitors never notice them: a weblog gets a handful of
+  -- sign-ups a month. A run of different addresses (subscription bombing
+  -- fills strangers' inboxes with mail from your sender, one address at a
+  -- time, a few an hour) is what they stop.
+  --   per visitor  weblog:newsletterMaxConfirmPerSource  default 3 an hour
+  --   per weblog   weblog:newsletterMaxConfirmPerHour    default 10 an hour
+  --   per weblog   weblog:newsletterMaxConfirmPerDay     default 40 a day
+  src := DB.DBA.WEBLOG_SUBSCRIBE_SOURCE ();
+  cap_s := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterMaxConfirmPerSource', '3'));
+  cap_h := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterMaxConfirmPerHour', '10'));
+  cap_d := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterMaxConfirmPerDay', '40'));
+  if (cap_s is null or cap_s < 1) cap_s := 3;
+  if (cap_h is null or cap_h < 1) cap_h := 10;
+  if (cap_d is null or cap_d < 1) cap_d := 40;
+  n_s := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_COLL = coll and WSL_SRC = src and WSL_AT > dateadd ('hour', -1, now ()));
+  n_h := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_COLL = coll and WSL_AT > dateadd ('hour', -1, now ()));
+  n_d := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_COLL = coll and WSL_AT > dateadd ('day', -1, now ()));
+  tripped := '';
+  if (n_s >= cap_s) tripped := 'visitor';
+  else if (n_h >= cap_h) tripped := 'hour';
+  else if (n_d >= cap_d) tripped := 'day';
+  if (tripped <> '')
+  {
+    -- One visitor over their own limit is not worth an email; the weblog-wide
+    -- limits tripping is, at most once an hour.
+    if (tripped <> 'visitor')
+    {
+      akey := concat ('weblog_subscribe_cap_alert:', coll);
+      last_alert := registry_get (akey);
+      if (not isstring (last_alert) or stringdate (last_alert) < dateadd ('hour', -1, now ()))
+      {
+        registry_set (akey, datestring (now ()));
+        {
+          declare exit handler for sqlstate '*' { ; };
+          DB.DBA.WEBLOG_NEWSLETTER_NOTIFY_ADMIN (coll, 'subscribe requests are being throttled',
+            sprintf ('Subscription confirmations are being refused: %d in the last hour (limit %d), %d in the last day (limit %d). If you expect real sign-ups, raise weblog:newsletterMaxConfirmPerHour or weblog:newsletterMaxConfirmPerDay; if not, someone may be feeding addresses into the subscribe form. Unconfirmed requests are deleted after %s day(s).',
+              n_h, cap_h, n_d, cap_d, DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterPendingDays', '3')));
+        }
+      }
+    }
+    return 'We are receiving a lot of requests right now. Please try again later.';
+  }
+
+  -- Not predictable from the address or the clock: two random UUIDs.
+  tok := md5 (concat (uuid (), '|', uuid (), '|', email));
 
   if (existing_count > 0)
   {
@@ -723,6 +939,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
     insert into DB.DBA.WEBLOG_SUBSCRIBER (WS_DAV_COLLECTION, WS_EMAIL, WS_COUNTRY, WS_STATUS, WS_TOKEN, WS_SUBSCRIBED_AT)
       values (coll, email, country, 'pending', tok, now ());
   }
+  insert into DB.DBA.WEBLOG_SUBSCRIBE_LOG (WSL_AT, WSL_COLL, WSL_SRC) values (now (), coll, src);
   DB.DBA.WEBLOG_NEWSLETTER_TRY_DASHBOARD_REFRESH (coll);
 
   from_name := DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterFromName', 'Weblog Newsletter');
@@ -737,7 +954,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
 
   smtp_server := DB.DBA.WEBLOG_NEWSLETTER_RESOLVE_SMTP (coll);
   if (smtp_server is null or trim (smtp_server) = '')
-    return 'Subscribed -- but no mail server is configured yet. Ask the site operator to set weblog:newsletterSmtpServer or the server DefaultMailServer, then subscribe again to get a confirmation link.';
+    return 'Subscribed -- but no mail server is configured yet. Ask the site operator to set weblog:newsletterSmtpServer or the server DefaultMailServer, then subscribe again.';
 
   {
     declare confirm_url VARCHAR;
@@ -745,7 +962,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
     subj := DB.DBA.WEBLOG_RENDER_EMAIL_TEMPLATE (coll, 'weblog:emailSubjectConfirm',
       '{{WEBLOG_TITLE}}: confirm your subscription', vector ('{{WEBLOG_TITLE}}', from_name));
     body := DB.DBA.WEBLOG_RENDER_EMAIL_TEMPLATE (coll, 'weblog:emailBodyConfirm',
-      'Please confirm your subscription by opening this link:\r\n\r\n{{CONFIRM_URL}}\r\n\r\nIf you did not request this, ignore this message -- you will not be subscribed unless you click the link above.\r\n',
+      'Please confirm your subscription by opening this link:\r\n\r\n{{CONFIRM_URL}}\r\n\r\nIf you did not request this, ignore this message -- you will not be subscribed unless you open the link.\r\n',
       vector ('{{WEBLOG_TITLE}}', from_name, '{{CONFIRM_URL}}', confirm_url));
   }
 
@@ -753,14 +970,15 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
     declare unsub_url, bulk_hdrs VARCHAR;
     declare exit handler for sqlstate '*'
     {
-      return 'Subscribed -- but the confirmation email could not be sent right now (the mail server is unreachable). Ask the site operator to check weblog:newsletterSmtpServer / the server mail configuration, then request the confirmation link again.';
+      return 'Subscribed -- but the confirmation email could not be sent right now (the mail server is unreachable). Ask the site operator to check weblog:newsletterSmtpServer, then subscribe again.';
     };
     -- The token already resolves against WEBLOG_NEWSLETTER_UNSUBSCRIBE even
     -- while still 'pending', so this is a real, working escape hatch, not
     -- just a header placeholder.
     unsub_url := sprintf ('%s%s?nl_action=unsubscribe&token=%s', confirm_base, public_route, tok);
     bulk_hdrs := DB.DBA.WEBLOG_NEWSLETTER_BULK_HEADERS (coll, from_addr, from_name, email, unsub_url);
-    smtp_send (smtp_server, sprintf ('%s <%s>', from_name, from_addr), email,
+    envelope := DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (coll, from_name, from_addr);
+    smtp_send (smtp_server, envelope, email,
       DB.DBA.WEBLOG_NEWSLETTER_MIME_MESSAGE (subj, bulk_hdrs, body,
         DB.DBA.WEBLOG_NEWSLETTER_HTML_SHELL (subj,
           DB.DBA.WEBLOG_NEWSLETTER_TEXT_TO_HTML ('Confirm your subscription', body,
@@ -770,7 +988,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
           DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterPostalAddress', ''), coll)));
   }
 
-  return 'Almost there -- check your inbox and click the confirmation link.';
+  return neutral;
 }
 ;
 
@@ -934,7 +1152,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SEND_UNSUBSCRIBE_NOTICE (IN dav_collec
       case when base_url = '' then null else blog_url end,
       DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterPostalAddress', ''), coll));
 
-  smtp_send (smtp_server, sprintf ('%s <%s>', from_name, from_addr), email, msg);
+  smtp_send (smtp_server, DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (coll, from_name, from_addr), email, msg);
   return 1;
 }
 ;
@@ -1020,7 +1238,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SEND_ACTIVATION (IN dav_collection VAR
       concat (base_url, public_route),
       DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterPostalAddress', ''), coll));
 
-  smtp_send (smtp_server, sprintf ('%s <%s>', from_name, from_addr), email, msg);
+  smtp_send (smtp_server, DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (coll, from_name, from_addr), email, msg);
   return 1;
 }
 ;
@@ -2292,7 +2510,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SEND_DIGEST (IN dav_collection VARCHAR
           -- One post''s send failing must not silently mark the others as
           -- delivered -- treat the whole per-subscriber batch as retryable.
           declare exit handler for sqlstate '*' { subscriber_ok := 0; };
-          smtp_send (smtp_server, sprintf ('%s <%s>', from_name, from_addr), _email, msg);
+          smtp_send (smtp_server, DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (coll, from_name, from_addr), _email, msg);
         }
       }
     }
@@ -2306,7 +2524,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SEND_DIGEST (IN dav_collection VARCHAR
       msg := DB.DBA.WEBLOG_NEWSLETTER_MIME_MESSAGE (subj, bulk_hdrs, concat (digest_text, text_footer), body_html);
       {
         declare exit handler for sqlstate '*' { subscriber_ok := 0; };
-        smtp_send (smtp_server, sprintf ('%s <%s>', from_name, from_addr), _email, msg);
+        smtp_send (smtp_server, DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (coll, from_name, from_addr), _email, msg);
       }
     }
 
