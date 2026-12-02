@@ -157,6 +157,10 @@ CHECKS = {
     ],
     "templates/register-weblog-newsletter.sql": [
         "WEBLOG_NEWSLETTER_SUBSCRIBE",
+        "WEBLOG_EMAIL_VALID",
+        "WEBLOG_NEWSLETTER_ENVELOPE_FROM",
+        "weblog:newsletterMaxConfirmPerHour",
+        "weblog:newsletterBounceAddress",
         "WEBLOG_NEWSLETTER_CONFIRM",
         "WEBLOG_NEWSLETTER_UNSUBSCRIBE",
         "WEBLOG_NEWSLETTER_SEND_DIGEST",

@@ -1924,8 +1924,21 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_DEPLOY_SKINNED
         };
         if (nl_action = ''subscribe'')
         {
+          declare nl_trap any;
           nl_site_base := site_base;
-          if (isstring (nl_email) and trim (nl_email) <> '''')
+          nl_trap := http_param (''website'');
+          -- Subscribing sends an email to an address anyone can type, so it
+          -- is a POST from the form only: a plain link, an image tag or a
+          -- crawler following links must never trigger it. The "website"
+          -- field is invisible to people; a bot that fills it is answered
+          -- as if it had succeeded and nothing is stored or sent.
+          if (newsletter_enabled <> ''true'')
+            nl_result := ''This weblog is not accepting subscriptions.'';
+          else if (nl_is_post = 0)
+            nl_result := ''Please use the subscribe form on this page.'';
+          else if (isstring (nl_trap) and trim (nl_trap) <> '''')
+            nl_result := ''Almost there -- check your inbox and click the confirmation link.'';
+          else if (isstring (nl_email) and trim (nl_email) <> '''')
             nl_result := DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (''{{DAV_COLLECTION}}'', trim (nl_email), nl_country, nl_site_base);
           else
             nl_result := ''Please provide a valid email address.'';
@@ -2794,6 +2807,7 @@ next_row: ;
     <p class="nl-sub">Subscribe to this weblog and get new posts delivered to your inbox.</p>
     <form class="nl-form" method="post" action="{{PUBLIC_ROUTE}}">
       <input type="hidden" name="nl_action" value="subscribe" />
+      <div style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden" aria-hidden="true"><label>Leave this field empty <input type="text" name="website" value="" tabindex="-1" autocomplete="off" /></label></div>
       <div class="nl-field">
         <label for="nl-email">Email <span aria-hidden="true">*</span></label>
         <input id="nl-email" type="email" name="email" required="required" placeholder="you@example.com" />
