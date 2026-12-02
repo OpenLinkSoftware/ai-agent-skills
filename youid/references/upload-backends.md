@@ -21,7 +21,11 @@ curl -T "{local_file}" \
   "{base_url}/{filename}"
 ```
 
-### Upload All Identity Files (Batch)
+### Upload Public Identity Files (Batch)
+
+Private bundles (`cert.p12`, `ca.p12`), passwords and private keys are excluded.
+Uploading a specific private credential requires separate explicit authorization
+for that credential and destination; it is not part of public profile publication.
 
 ```bash
 BASE_URL="https://id.myopenlink.net/DAV/home/{username}/youid/"
@@ -48,7 +52,6 @@ curl -T "style.css"          -H "Content-Type: text/css"                   -u "$
 # Certificate files
 curl -T "cert.pem"           -H "Content-Type: application/x-pem-file"     -u "$AUTH" "${BASE_URL}cert.pem"
 curl -T "cert.crt"           -H "Content-Type: application/x-x509-ca-cert" -u "$AUTH" "${BASE_URL}cert.crt"
-curl -T "cert.p12"           -H "Content-Type: application/x-pkcs12"       -u "$AUTH" "${BASE_URL}cert.p12"
 ```
 
 ### Create Directory (PROPPATCH)

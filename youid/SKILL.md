@@ -1,31 +1,20 @@
 ---
 name: youid
 description: >
-  Generate, verify, and manage Web-scale verifiable digital identities (NetIDs)
-  using semantic web standards. Produces X.509 certificates (self-signed or
-  CA-signed via Let's Encrypt/ZeroSSL), WebID profile documents (Turtle, JSON-LD,
-  RDFa HTML), identity card HTML pages with optional OPAL AI widget, vCard VCF,
-  and complete linked-data identity bundles.
-  Uploads identity documents to WebDAV/LDP endpoints via curl. Verifies existing
-  WebID profiles by fetching and executing SPARQL queries against URIBurner.
-  Triggers on phrases like "generate a NetID", "create a YouID identity card",
-  "generate a WebID profile for", "create a WebID profile", "verify WebID",
-  "verify identity at", "generate X.509 certificate for", "upload identity
-  documents to", "delegate identity for", "what is a NetID", "define WebID",
-  "explain YouID", "self-sovereign identity", "digital identity card",
-  "WebID-TLS", "DPKI certificate", "generate a did:nostr identity",
-  "create an agent identity", "nostr keypair for", "link my nostr key to my WebID",
-  "resolve did:nostr", "verify nostr link".
-  Also mints did:nostr (Nostr / secp256k1) identities via create-agent, links
-  them to a WebID (same agent via owl:sameAs, or an agent acting on behalf of
-  the WebID via oplcert:hasIdentityDelegate), and resolves/verifies the link
-  in both directions.
-  Compatible with the OpenLink YouID browser extension.
+  Generate, verify and manage WebID/NetID digital identities: personal X.509
+  certificates and companion CA credentials for S/MIME, local-CA issuance,
+  optional ACME TLS certificates, RDF identity profiles, identity-card HTML,
+  and vCards. Publish public profiles through WebDAV/LDP and verify WebID key
+  bindings. Mint and link did:nostr identities, verify reciprocal delegation,
+  and sign HTTP requests with existing certificate keys. Use for identity or
+  credential generation/renewal, WebID verification, delegation, did:nostr
+  creation/resolution and HTTP Message Signatures. For signed-email delivery
+  and received-signature verification, use the companion smime-email skill.
 ---
 
 # YouID Skill — Web-Scale Verifiable Digital Identity
 
-Version: 1.2.0
+Version: 1.4.0
 
 ## Operating Modality — Read This First
 
@@ -42,6 +31,25 @@ What this means in practice:
 - **First-pass quality** — the goal is zero aesthetic corrections from the user. Deliver an identity card that a principal would be proud to share as their web presence.
 
 ---
+
+**2026-12-02 Updates (v1.4.0):**
+- Separated S/MIME mail operations into the companion `smime-email` skill; YouID retains credential and WebID ownership, with explicit handoff and compatibility reference paths.
+
+**2026-12-01 Updates (v1.3.2):**
+- Added the live-verified [native macOS sendmail/Postfix workflow](references/macos-sendmail-smime.md): Keychain unlock, in-memory S/MIME signing, on-demand mail transport, one-time submission, and verification of the exact received message. Read it when native macOS signed-mail delivery is requested.
+
+**2026-12-01 Updates (v1.3.1):**
+- Added the live-verified [Thunderbird S/MIME workflow](references/thunderbird-smime.md): personal-bundle import, public-CA email trust, exact signer selection, and received-signature verification. Read it before configuring Thunderbird or sending a signed test.
+
+**2026-12-01 Updates (v1.3.0):**
+- Restored the app's email-enabled “Self-Signed” workflow: a self-signed personal CA signs a separate personal certificate; export `ca.pem`, `ca.p12`, and a chained `cert.p12`.
+- Added explicit `clientAuth` / `emailProtection` usage, email SAN alongside the WebID URI, local CA bundle signing, and the app-compatible CSR-service contract.
+- Duration has no default: elicit a positive duration and its units before every generation. Apply it to both new CA and personal certificates. Existing credentials are never overwritten.
+- See [credential-generation.md](references/credential-generation.md) for modes, differences retained deliberately, CA handling, and validation. No credential regeneration, trust-store changes, publication, or mail sending is implicit in a skill update.
+
+**2026-10-09 Updates (v1.2.0):**
+- Added T9 and `scripts/http_signature.py`: RFC 9421 HTTP Message Signatures with the .p12 key — `webid` profile (keyid = key IRI in the WebID profile) and `web-bot-auth` profile (Cloudflare: Ed25519, JWK-thumbprint keyid, signed `/.well-known/http-message-signatures-directory`)
+- Added `generate_certificate.sh --key-type ed25519` (self-signed only); `cert_data.json` gains `key_type`, and `modulus`/`exponent` are empty for Ed25519. The default profile templates and `generate_identity.sh` verification remain RSA-only.
 
 **2026-09-28 Updates (v1.2.0) — did:nostr support:**
 - New **T8** (`scripts/generate_nostr_identity.sh`): mints a did:nostr identity via [create-agent](https://github.com/melvincarvalho/create-agent), writes the DID side of a WebID link, and supports optional relay services, macOS Keychain custody, an encrypted secp256k1 `.p12` backup, and a `.well-known` HTTP-resolution copy
@@ -91,23 +99,41 @@ Use this skill whenever the user wants to:
 | "Verify WebID {url}" / "Check identity at {url}" | Fetch and SPARQL-verify the WebID profile |
 | "Upload identity documents to {destination}" | Upload generated artifacts to WebDAV/LDP |
 | "Delegate identity for {WebID}" | Generate On-Behalf-Of delegation profile |
+| "Sign an HTTP request with my .p12 / WebID" / "RFC 9421" / "HTTP Message Signatures" | T9 — sign with the .p12 key, `keyid` = key IRI in the WebID profile |
+| "Sign a request for Cloudflare" / "Web Bot Auth" / "signed agent" | T9 — Ed25519 .p12, key directory, `web-bot-auth` profile |
 | "What is {X}?" (WebID, NetID, DPKI, FOAF, etc.) | Explain semantic web identity concepts |
 | "Generate a did:nostr / agent identity", "nostr keypair for {agent}" | T8 — mint via create-agent, optionally link to a WebID |
 | "Link my nostr key / agent to my WebID" | T8 + T1/T2 with `-N … -R same\|agent` (both sides of the link) |
 | "Resolve did:nostr:…", "verify the nostr link for {WebID}" | T8 verification via `scripts/resolve_did.py` |
+
+## S/MIME Email Integration
+
+YouID owns credential generation/renewal, companion CA credentials, public WebID
+profiles and delegation. The companion [smime-email skill](../smime-email/SKILL.md)
+owns mail-client import/email trust, message signing, transport submission and
+received-signature verification. Invoke it for a requested signed-mail operation,
+passing the selected personal bundle path, public CA/chain path, certificate
+identity and the already-authorized sender, recipient, message and route. Pass
+secret-store identifiers, never passwords, in an inter-skill handoff.
+
+Existing suitable credentials do not need regeneration to send another test.
+If smime-email is unavailable, install its companion package from this skill
+collection as authorized. Generating credentials or updating either skill does
+not authorize a send. The previous mail-workflow reference paths remain as
+compatibility links to the maintained smime-email references.
 
 ## Defaults & Settings
 
 | Setting | Default | Description |
 |---------|---------|-------------|
 | RSA key size | 2048 | RSA key pair size in bits |
-| Certificate validity | 365 days (1 year) | Self-signed cert validity period; elicited from user via T1/T3 |
+| Certificate validity | Required user selection | Elicit duration and units; use `--validity-days N` / `-V N`, or `--validity-months N` / `-L N` |
 | Digest algorithm | sha256 | Hash for certificate fingerprint |
 | Template engine | `scripts/template_fill.py` | Python script for %{key}/!{key}/!!{key} substitution |
 | Upload backend | WebDAV | Default upload method (see references/upload-backends.md) |
 | Output directory | `./youid-output/` | Generated files land here |
 | Bundle format | Plain directory | Optionally ZIP with `zip -r` |
-| Certificate type | `self-signed` | Certificate signing: `self-signed`, `letsencrypt`, or `zerossl`. Elicited from user via T1/T2/T3 with ACME-specific parameters |
+| Certificate type | `self-signed` | Certificate signing: `self-signed` (email → personal CA + issued certificate), `direct-self-signed`, `local-ca`, `letsencrypt`, or `zerossl`. Elicited from user via T1/T2/T3 with ACME-specific parameters |
 | ACME domain | Parsed from WebID | Domain used for ACME domain validation (extracted from WebID URI hostname) |
 | ACME staging | `false` | Use Let's Encrypt staging endpoint for testing (`--acme-staging`) |
 | ACME email | From `--acme-email` or email param | Contact email for ACME account registration and renewal |
@@ -170,6 +196,8 @@ Before delivering any output to the user, the following MUST pass:
 
 ### T1 — Generate WebID Profile
 
+Read [credential-generation.md](references/credential-generation.md) before generation. Its mode selection, private-CA handling, and certificate validation gates apply to T1–T3. Python `cryptography` is required for local credential modes. Use `YOUID_P12_PASSWORD` or `--password-file`; never print passwords.
+
 1. **Collect parameters** from the user:
    - WebID URI (required — e.g., `https://example.org/people/janedoe#me`)
    - Common name (required)
@@ -183,10 +211,10 @@ Before delivering any output to the user, the following MUST pass:
    - Default storage URL (optional, PIM)
   - Social relation links (optional, list of platform URLs)
   - Bio summary (optional, free-text, for dark template bio section; set as `subj_summary` in extra data JSON)
-  - Certificate validity in years (optional, default 1)
+  - Certificate duration and units (required; ask the user, never assume 12 months or the app's 60 days)
   - **Nostr identity to link** (optional): a `did:nostr:…`, `npub1…`, or 64-hex key (mint one first with T8 if needed). If given, you MUST ask **"Whose identity is this?"**: *"(1) Mine — the same agent as this WebID (`owl:sameAs`), or (2) a separate agent acting on my behalf (`oplcert:hasIdentityDelegate`)?"* Pass it as `-N <id> -R same|agent`. Never assume `same`; see `references/did-nostr.md`
   - **Certificate type** (optional, default `self-signed`):
-    - Ask: *"What type of X.509 certificate? (1) Self-signed — quick, no external dependency. (2) Let's Encrypt — publicly trusted CA, needs domain ownership validation. (3) ZeroSSL — publicly trusted CA, needs API key for External Account Binding."*
+    - Ask: *"What certificate workflow? (1) Self-Signed, matching YouID: with email, create a personal CA and a separate issued certificate. (2) Existing local CA bundle or explicitly selected CSR-signing service. (3) Directly self-signed personal certificate for clients supporting that trust model. ACME remains available separately for TLS; it is not an S/MIME issuance alternative."*
     - If `letsencrypt` or `zerossl` selected, collect ACME-specific parameters:
       - ACME domain (default: parsed from WebID URI hostname)
       - Contact email for ACME account registration (default: subject email or `contact@{domain}`)
@@ -199,14 +227,15 @@ Before delivering any output to the user, the following MUST pass:
    - If Dark style selected, collect a bio summary: *"Write a short bio or summary about the subject for the profile page."*
    - Set `profile_style` in extra data JSON: `"premium"`, `"dark"`, or omit for default
    - Set `photo_url` and optionally `subj_summary` in extra data JSON if provided
-   - If certificate validity was not provided, ask: *"How many years should the X.509 certificate be valid? (default: 1)"*
+   - If certificate duration was not explicitly supplied for this generation, ask: *"How long should the certificate and companion CA be valid? Please specify the duration and units, such as 90 days or 12 months."* Wait for the answer before generating. An earlier duration suggestion is not a standing default; a correction to elicit duration supersedes it.
 
-3. **Generate certificate**: Run `scripts/generate_identity.sh` with the collected parameters (or `scripts/generate_certificate.sh` directly). For ZeroSSL mode, the script auto-installs `acme.sh` if missing and fetches EAB credentials. Pass validity as the 9th positional argument or `--validity-days` for named-arg mode. This creates:
+3. **Generate certificate**: Run `scripts/generate_identity.sh` with the collected parameters (or `scripts/generate_certificate.sh` directly). For ZeroSSL mode, the script auto-installs `acme.sh` if missing and fetches EAB credentials. Pass the chosen duration as the 9th positional argument in days, `--validity-days N`, or `--validity-months N`. The full identity workflow uses `-V N` days or `-L N` calendar months. Missing duration is a blocking error. This creates:
    - `cert.pem` — PEM-encoded X.509 certificate (fullchain for ACME modes)
    - `cert.crt` — DER-encoded X.509 certificate
    - `cert.p12` — PKCS#12 bundle (cert + key, password-protected)
    - `cert_data.json` — extracted fields (modulus, exponent, fingerprints, NI/DI URIs, dates, serial, issuer, ca_cert_url, cert_type)
-   - `ca.cer` — CA certificate (ACME modes only)
+   - `ca.pem`, `ca.cer` — public CA chain and `cert-chain.pem` — personal certificate plus chain (email-enabled self-signed and local-ca modes)
+   - `ca.p12` — protected companion CA certificate + CA private key (new personal CA only; never export an existing issuer key into a subject bundle)
 
 4. **Fill templates**: Run `scripts/generate_identity.sh` with:
    - The certificate data file
@@ -230,6 +259,7 @@ Before delivering any output to the user, the following MUST pass:
 
 5. **Verify output**: Validate each generated artifact.
    - Parse `.ttl` files with rdflib
+   - Run `python3 scripts/validate_credentials.py <output-dir>`; check chain, certificate purposes, key pairing, validity and companion CA files
    - Validate X.509 cert with openssl
    - Check entity IRIs match between files
 
@@ -259,20 +289,20 @@ The `index.html.tpl` template includes conditional `!!{use_opal_widget}` / `!!{u
    - Organization (optional)
    - Country (optional)
    - Password (default: youid)
-   - Certificate validity (years, default 1)
+   - Certificate duration and units (required; elicit and wait before generation)
    - **Certificate type** (default: self-signed):
-     - Ask: *"Self-signed, or CA-signed via Let's Encrypt/ZeroSSL?"*
+     - Ask: *"YouID personal CA + issued certificate (default when email is supplied), existing local CA, or explicit direct self-signing? ACME is a separate TLS workflow."*
      - If ACME: collect `--acme-domain` (parsed from WebID if omitted), `--acme-email`, and for ZeroSSL `--zerossl-api-key`
 2. Run `scripts/generate_certificate.sh` with positional args (self-signed) or named args (`--mode`, `--common-name`, etc.) to produce .pem, .crt, .p12, cert_data.json
-3. Display fingerprint, modulus, exponent, issuer, validity dates, and CA cert URL (ACME) to the user
-4. Deliver the certificate files
+3. Display fingerprint, modulus, exponent, issuer, validity dates, and public CA certificate location (when present) to the user
+4. Validate with `scripts/validate_credentials.py <output-dir>` before delivering; distinguish public CA certificates from private CA bundles. Deliver only to the authorized destination.
 
 ### T4 — Verify WebID Profile
 
 1. Fetch the WebID URL using curl
 2. Determine the RDF serialization format (content-type negotiation or heuristic)
 3. Run `scripts/verify_webid.sh` or use URIBurner SPARQL endpoint
-4. Report: name(s), public keys (modulus, exponent, fingerprint), certificates (including CA signer for ACME certs), delegates, storage locations, inbox, outbox, foaf:knows relations, email
+4. Report: name(s), public keys (modulus, exponent, fingerprint), certificates (including personal/local/ACME CA signer when present), delegates, storage locations, inbox, outbox, foaf:knows relations, email
 5. **For ACME-signed certificates**, additionally verify:
    - Issuer DN references the CA, not the subject
    - `oplcert:IAN` triple present (CA certificate URL)
@@ -289,7 +319,7 @@ Verification SPARQL queries are in `references/verification-queries.md`.
    - Generic LDP over TLS
    - WebDAV over HTTPS
 2. Use curl PUT/PROPPATCH commands from `references/upload-backends.md`
-3. Upload all files from the output directory (5–15 files depending on config; ACME modes also upload `ca.cer`)
+3. Upload public profile/certificate assets and the public CA chain. Keep `ca.p12`, personal `cert.p12`, passwords, and private keys local unless the user explicitly authorizes publishing the particular private credential to that destination. ACME modes also provide `ca.cer`.
 4. Verify uploads with HEAD requests
 
 ### T6 — Generate On-Behalf-Of Delegation
@@ -471,6 +501,44 @@ Explain semantic web identity concepts using `references/identity-ontologies.md`
 | Multikey | W3C Controlled Identifiers (CID) v1 verification-method type; did:nostr uses `publicKeyMultibase` = `fe70102` + hex |
 | alsoKnownAs | DID Core property claiming the same entity — the reciprocal half of a WebID ⇄ did:nostr `owl:sameAs` link |
 
+### T9 — Sign HTTP Requests (RFC 9421) with the .p12
+
+Uses `scripts/http_signature.py`. RFC 9421 does not say how a verifier finds the public key — `keyid` is an opaque string the verifier maps to key material however it likes. This task covers two profiles with different discovery mechanisms; pick by who the verifier is.
+
+| Profile | Verifier finds the key by | Key type | Works with Cloudflare? |
+|---------|---------------------------|----------|------------------------|
+| `webid` | Dereferencing `keyid`, a key IRI in the WebID profile (strip the fragment, fetch the document, read the `cert:key` node's `cert:modulus`/`cert:exponent`) | RSA (`rsa-pss-sha512`), also P-256 / Ed25519 signing | **No** — Cloudflare never dereferences a WebID |
+| `web-bot-auth` | `Signature-Agent` host → `/.well-known/http-message-signatures-directory` (JWKS); `keyid` is the RFC 7638 JWK thumbprint | **Ed25519 only** | **Yes**, once the operator registers the directory with Cloudflare |
+
+**Which `.p12`?** The RSA bundles `generate_identity.sh` makes by default can sign under the `webid` profile but **cannot** be used with Cloudflare. For Cloudflare, generate an Ed25519 bundle: `scripts/generate_certificate.sh --mode self-signed --key-type ed25519 ...` (self-signed only; the cert still carries the WebID SAN). The tool refuses `web-bot-auth` with a non-Ed25519 key.
+
+**Passphrase:** never on argv. Use `--keychain YOUR_KEYCHAIN_SERVICE` (macOS Keychain, read internally, never printed), `$P12_PASSWORD`, `--password-file`, or the interactive prompt. Resolve the appropriate secret-store service and account from the operator’s configuration.
+
+#### T9a — WebID-keyid profile (any WebID-aware verifier)
+
+1. The `keyid` is the key node the generated profile already publishes: `{base}/public_key.ttl#PublicKey` (`a cert:RSAPublicKey`, `cert:modulus`, `cert:exponent`, and reciprocally `<webid> cert:key <that node>` in `profile.ttl`). Take it from the `cert:key` object in `profile.ttl`; do not construct it.
+2. Sign:
+   ```bash
+   python3 scripts/http_signature.py sign --p12 cert.p12 --keychain YOUR_KEYCHAIN_SERVICE \
+     --keyid "https://example.org/id/public_key.ttl#PublicKey" \
+     --method POST --url https://api.example.org/things \
+     --data '{"a":1}' -H 'Content-Type: application/json' --send
+   ```
+   Covers `@method @authority @path` (+ `content-digest` when there is a body), with `created`, `expires` (60 s), `nonce`, `tag`.
+3. Verify locally (or as the reference verifier logic): `python3 scripts/http_signature.py verify --method ... --url ... -H 'Signature-Input: ...' -H 'Signature: ...' [-H 'Content-Digest: ...']`. It dereferences `keyid` (HTTPS only; `--profile-file` for a local copy), requires a reciprocal `cert:key` link from a WebID, checks `created`/`expires`, and verifies the signature.
+4. A server-side verifier must also: restrict `keyid` hosts / block private ranges (SSRF), cap response size and redirects, cache with a short TTL and refetch on failure (rotation), and still apply WebACL/ACP to the resulting WebID — a valid signature proves key control, not authorization.
+
+#### T9b — Cloudflare (Web Bot Auth)
+
+1. Generate an Ed25519 bundle (above). The Ed25519 public key is **not** published via `cert:modulus`; it is published as a JWK in the key directory.
+2. Build the directory: `python3 scripts/http_signature.py directory --p12 cert.p12 --keychain ... --authority example.org --out-dir ./webbotauth`. Writes the JWKS (`kty`/`crv`/`x` only, never `d`) and the signed response headers (`Content-Type: application/http-message-signatures-directory+json`, `Signature-Input` with `tag="http-message-signatures-directory"`, `Signature`). Serve the body at `https://example.org/.well-known/http-message-signatures-directory` **with those headers**. The response signature expires (default 24 h) — regenerate and re-serve before then, or deploy a responder that signs per request.
+3. Register the key with Cloudflare (dashboard → Bot Submission Form → "Request Signature", directory URL). Cloudflare must verify the bot before sites treat it as verified. `crawltest.com/cdn-cgi/web-bot-auth` is Cloudflare's test endpoint: **401** = well-formed but key unknown/not verified, **200** = verified, **400** = malformed.
+4. Sign requests: `python3 scripts/http_signature.py sign --p12 cert.p12 --keychain ... --profile web-bot-auth --signature-agent https://example.org --url https://target.example/ --send`. Adds `Signature-Agent: "https://example.org"` (quoted string; the dictionary form is rejected), covers `@authority` + `signature-agent`, `tag="web-bot-auth"`, `keyid` = JWK thumbprint, `created`/`expires`/`nonce`.
+
+Cloudflare constraints to respect: ASCII-only covered values; do not cover `@query-params` or use the `sf`/`bs`/`key`/`req`/`name` parameters on request signatures; `Content-Digest` only if the message cannot be altered in transit. These come from Cloudflare's Web Bot Auth reference (`developers.cloudflare.com/bots/reference/bot-verification/web-bot-auth/`) and the underlying IETF drafts, which are still moving — re-check before relying on edge cases (the directory response signature in particular).
+
+**Verified 2026-10-09 (test identity):** RSA sign → verify against a generated `profile.ttl` passes and a tampered path fails; the Ed25519 request to `crawltest.com/cdn-cgi/web-bot-auth` returned 401 "unknown public key" (format accepted, key unregistered). A 200 needs Cloudflare registration, which has not been done.
+
 ## Template System Reference
 
 All template files in `templates/` use the YouID template syntax:
@@ -532,6 +600,8 @@ Before delivering any generated identity to the user:
 - [ ] **All files exist**: profile.ttl, profile.jsonld, profile_rdfa.html, certificate.ttl, certificate.jsonld, certificate.rdfa.html, public_key.ttl, public_key.jsonld, public_key.rdfa.html, index.html, vcard.vcf, style.css, cert.pem, cert.crt, cert.p12
 - [ ] **RDF syntax valid**: Turtle files parse with `python3 -c "import rdflib; rdflib.Graph().parse('profile.ttl', format='turtle')"`
 - [ ] **JSON-LD valid**: `python3 -c "import json; json.load(open('profile.jsonld'))"`
+- [ ] **Credential chain and S/MIME gate**: `python3 scripts/validate_credentials.py <output-dir>` passes. An email-enabled self-signed run must include a distinct valid CA, matching CA private bundle, CA-signed personal certificate and chained personal bundle.
+- [ ] **Signed mail, when requested**: hand off to the companion [smime-email skill](../smime-email/SKILL.md) and its selected route. Certificate generation alone does not establish mail submission, delivery or received-signature verification.
 - [ ] **X.509 valid**: `openssl x509 -in cert.pem -noout -text`
 - [ ] **WebID SAN present**: `openssl x509 -in cert.pem -noout -ext subjectAltName | grep -i URI`
 - [ ] **No self-referencing owl:sameAs**: no triple where `owl:sameAs` has identical subject and object
@@ -668,7 +738,8 @@ youid/
 │   ├── vcard.vcf.tpl                 # vCard VCF template
 │   └── style.css                     # Card CSS
 ├── scripts/
-│   ├── generate_certificate.sh       # X.509 cert generation (self-signed or ACME-signed)
+│   ├── generate_certificate.sh       # X.509 cert generation (self-signed or ACME-signed; --key-type rsa|ed25519)
+│   ├── http_signature.py             # RFC 9421 sign / verify / Web Bot Auth key directory (T9)
 │   ├── acme_helper.sh               # ACME.sh orchestration (install, CSR, sign, download)
 │   ├── compute_fingerprints.sh       # Compute SHA-1/SHA-256 fingerprints and NI/DI URIs
 │   ├── template_fill.py              # Template engine (%{key}, !{key}, !!{key} substitution)

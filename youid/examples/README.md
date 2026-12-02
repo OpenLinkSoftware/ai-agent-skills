@@ -81,7 +81,7 @@ Verify WebID https://example.org/people/john-doe#me
 ```
 
 ```
-Check identity at https://kingsley.idehen.net/DAV/home/kidehen/Public/YouID/link-in-bio-credentials-5/index.html
+Check identity at https://example.org/people/alice/index.html
 ```
 
 ## T5 — Upload Identity Documents
@@ -89,7 +89,7 @@ Check identity at https://kingsley.idehen.net/DAV/home/kidehen/Public/YouID/link
 Uploads generated credential files to a WebDAV/LDP storage backend.
 
 ```
-Upload identity documents to https://kingsley.idehen.net/DAV/home/kidehen/Public/YouID/my-credentials/
+Upload identity documents to https://example.org/DAV/home/alice/Public/YouID/my-credentials/
 ```
 
 ## T6 — Delegate Identity (On-Behalf-Of)
