@@ -240,6 +240,21 @@ CREATE TABLE DB.DBA.WEBLOG_SUBSCRIBER
 ;
 
 CREATE UNIQUE INDEX WEBLOG_SUBSCRIBER_UQ ON DB.DBA.WEBLOG_SUBSCRIBER (WS_DAV_COLLECTION, WS_EMAIL);
+-- One row per confirmation email the subscribe form sends: when, for which
+-- weblog, and a salted hash of who asked (never the address itself). It lets
+-- WEBLOG_NEWSLETTER_SUBSCRIBE limit how many a visitor, a weblog or a day may
+-- trigger. Rows older than two days are purged. Created here, and kept across
+-- upgrades (only WEBLOG_SUBSCRIBER is recreated by them).
+CREATE PROCEDURE DB.DBA.TMP_WEBLOG_SUBSCRIBE_LOG_TABLE ()
+{
+  declare exit handler for sqlstate '*' { return 0; };
+  exec ('CREATE TABLE DB.DBA.WEBLOG_SUBSCRIBE_LOG (WSL_ID INTEGER IDENTITY, WSL_AT DATETIME, WSL_COLL VARCHAR, WSL_SRC VARCHAR, PRIMARY KEY (WSL_ID))');
+  return 1;
+}
+;
+DB.DBA.TMP_WEBLOG_SUBSCRIBE_LOG_TABLE ();
+DROP PROCEDURE DB.DBA.TMP_WEBLOG_SUBSCRIBE_LOG_TABLE;
+commit work;
 -- Commit before the procedures below compile against the table: a client
 -- that runs the whole script as one transaction (Conductor's Interactive
 -- SQL) otherwise leaves it invisible to them -- "SQ200: No table
@@ -874,12 +889,92 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_ENVELOPE_FROM (IN coll VARCHAR, IN fro
 }
 ;
 
+-- A salted hash that stands for "who is asking", for the per-visitor limit.
+-- The raw address is never stored. Behind a proxy on this machine or network
+-- (a private address), the real client is the first X-Forwarded-For entry; a
+-- direct connection from the internet cannot spoof it.
+CREATE PROCEDURE DB.DBA.WEBLOG_SUBSCRIBE_SOURCE ()
+{
+  declare ip, xff, salt, ln varchar;
+  declare lines any;
+  declare i, c integer;
+  declare exit handler for sqlstate '*' { return 'unknown'; };
+  ip := http_client_ip ();
+  if (ip is null) ip := '';
+  if (ip like '127.%' or ip like '10.%' or ip like '192.168.%' or ip = '::1' or ip like '172.16.%' or ip like '172.17.%' or ip like '172.18.%' or ip like '172.19.%'
+      or ip like '172.2_.%' or ip like '172.30.%' or ip like '172.31.%')
+  {
+    lines := http_request_header ();
+    for (i := 0; i < length (lines); i := i + 1)
+    {
+      ln := cast (aref (lines, i) as varchar);
+      if (lower (subseq (ln, 0, 16)) = 'x-forwarded-for:')
+      {
+        xff := trim (replace (replace (subseq (ln, 16), chr (13), ''), chr (10), ''));
+        c := strchr (xff, ',');
+        if (c is not null) xff := trim (subseq (xff, 0, c));
+        if (xff <> '') ip := xff;
+      }
+    }
+  }
+  salt := registry_get ('weblog_subscribe_salt');
+  if (not isstring (salt) or length (salt) < 16)
+  {
+    salt := md5 (concat (uuid (), uuid ()));
+    registry_set ('weblog_subscribe_salt', salt);
+  }
+  return md5 (concat (salt, '|', ip));
+}
+;
+
+-- Delete confirmation requests nobody confirmed (default: after 3 days;
+-- weblog:newsletterPendingDays) and send-log rows older than two days. A
+-- pending row is only a request made in someone's name, so keeping it holds
+-- the address of a person who never agreed to be on the list.
+CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_PURGE_PENDING (IN dav_collection VARCHAR, IN days INTEGER := 0)
+{
+  declare coll varchar;
+  declare n integer;
+  coll := trim (dav_collection);
+  if (subseq (coll, length (coll) - 1) <> '/') coll := coll || '/';
+  if (days is null or days < 1)
+    days := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterPendingDays', '3'));
+  if (days is null or days < 1) days := 3;
+  n := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBER
+         where WS_DAV_COLLECTION = coll and WS_STATUS = 'pending' and WS_CONFIRMED_AT is null
+           and WS_SUBSCRIBED_AT < dateadd ('day', 0 - days, now ()));
+  delete from DB.DBA.WEBLOG_SUBSCRIBER
+   where WS_DAV_COLLECTION = coll and WS_STATUS = 'pending' and WS_CONFIRMED_AT is null
+     and WS_SUBSCRIBED_AT < dateadd ('day', 0 - days, now ());
+  delete from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_AT < dateadd ('day', -2, now ());
+  commit work;
+  return sprintf ('{"purged":%d,"older_than_days":%d}', n, days);
+}
+;
+
+-- Run the purge daily as a scheduled event (like WEBLOG_NEWSLETTER_SCHEDULE_DIGEST).
+CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SCHEDULE_PURGE (IN event_name VARCHAR, IN dav_collection VARCHAR, IN interval_minutes INTEGER := 1440)
+{
+  declare sql_text VARCHAR;
+  if (event_name is null or trim (event_name) = '')
+    SIGNAL ('22023', 'event_name is required');
+  if (interval_minutes is null or interval_minutes < 1)
+    interval_minutes := 1440;
+  if (strstr (dav_collection, chr (39)) is not null)
+    SIGNAL ('22023', 'dav_collection must not contain single quote');
+  sql_text := sprintf ('DB.DBA.WEBLOG_NEWSLETTER_PURGE_PENDING (''%s'')', dav_collection);
+  INSERT REPLACING DB.DBA.SYS_SCHEDULED_EVENT (SE_NAME, SE_START, SE_INTERVAL, SE_SQL)
+  VALUES (event_name, now (), interval_minutes, sql_text);
+  return sprintf ('{"ok":true,"event":"%V","interval_minutes":%d,"sql":"%V"}', event_name, interval_minutes, sql_text);
+}
+;
+
 CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, IN email VARCHAR, IN country VARCHAR, IN confirm_base_url VARCHAR)
 {
-  declare coll, tok, from_addr, from_name, confirm_base, public_route, smtp_server, subj, body, existing_status, neutral, envelope VARCHAR;
-  declare existing_count, cap, recent INTEGER;
+  declare coll, tok, from_addr, from_name, confirm_base, public_route, smtp_server, subj, body, existing_status, neutral, envelope, src, tripped VARCHAR;
+  declare existing_count, cap_h, cap_d, cap_s, n_h, n_d, n_s INTEGER;
   declare existing_at DATETIME;
-  declare akey, last_alert any;
+  declare akey, last_alert, pkey, last_purge any;
 
   -- One reply for "sent", "already subscribed" and "asked again a moment ago",
   -- so the form cannot be used to find out who is on the list.
@@ -902,6 +997,19 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
   if (DB.DBA.WEBLOG_EMAIL_VALID (email) = 0)
     return 'Please provide a valid email address.';
 
+  -- Housekeeping, at most once an hour: unconfirmed requests older than
+  -- weblog:newsletterPendingDays (default 3) are deleted.
+  pkey := concat ('weblog_subscribe_purge:', coll);
+  last_purge := registry_get (pkey);
+  if (not isstring (last_purge) or stringdate (last_purge) < dateadd ('hour', -1, now ()))
+  {
+    registry_set (pkey, datestring (now ()));
+    {
+      declare exit handler for sqlstate '*' { ; };
+      DB.DBA.WEBLOG_NEWSLETTER_PURGE_PENDING (coll);
+    }
+  }
+
   existing_count := 0;
   existing_status := null;
   existing_at := null;
@@ -922,27 +1030,48 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
   if (existing_count > 0 and existing_at is not null and existing_at > dateadd ('minute', -15, now ()))
     return neutral;
 
-  -- Circuit breaker for the whole weblog: at most weblog:newsletterMaxConfirmPerHour
-  -- confirmation emails an hour (default 30), however many addresses are tried.
-  -- The first refusal in an hour also emails the site operator.
-  cap := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterMaxConfirmPerHour', '30'));
-  if (cap is null or cap < 1) cap := 30;
-  recent := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBER
-              where WS_DAV_COLLECTION = coll and WS_STATUS = 'pending' and WS_SUBSCRIBED_AT > dateadd ('hour', -1, now ()));
-  if (recent >= cap)
+  -- Limits on how many confirmation emails can be triggered, all counted from
+  -- the send log. Real visitors never notice them: a weblog gets a handful of
+  -- sign-ups a month. A run of different addresses (subscription bombing
+  -- fills strangers' inboxes with mail from your sender, one address at a
+  -- time, a few an hour) is what they stop.
+  --   per visitor  weblog:newsletterMaxConfirmPerSource  default 3 an hour
+  --   per weblog   weblog:newsletterMaxConfirmPerHour    default 10 an hour
+  --   per weblog   weblog:newsletterMaxConfirmPerDay     default 40 a day
+  src := DB.DBA.WEBLOG_SUBSCRIBE_SOURCE ();
+  cap_s := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterMaxConfirmPerSource', '3'));
+  cap_h := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterMaxConfirmPerHour', '10'));
+  cap_d := atoi (DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterMaxConfirmPerDay', '40'));
+  if (cap_s is null or cap_s < 1) cap_s := 3;
+  if (cap_h is null or cap_h < 1) cap_h := 10;
+  if (cap_d is null or cap_d < 1) cap_d := 40;
+  n_s := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_COLL = coll and WSL_SRC = src and WSL_AT > dateadd ('hour', -1, now ()));
+  n_h := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_COLL = coll and WSL_AT > dateadd ('hour', -1, now ()));
+  n_d := (select count (*) from DB.DBA.WEBLOG_SUBSCRIBE_LOG where WSL_COLL = coll and WSL_AT > dateadd ('day', -1, now ()));
+  tripped := '';
+  if (n_s >= cap_s) tripped := 'visitor';
+  else if (n_h >= cap_h) tripped := 'hour';
+  else if (n_d >= cap_d) tripped := 'day';
+  if (tripped <> '')
   {
-    akey := concat ('weblog_subscribe_cap_alert:', coll);
-    last_alert := registry_get (akey);
-    if (not isstring (last_alert) or stringdate (last_alert) < dateadd ('hour', -1, now ()))
+    -- One visitor over their own limit is not worth an email; the weblog-wide
+    -- limits tripping is, at most once an hour.
+    if (tripped <> 'visitor')
     {
-      registry_set (akey, datestring (now ()));
+      akey := concat ('weblog_subscribe_cap_alert:', coll);
+      last_alert := registry_get (akey);
+      if (not isstring (last_alert) or stringdate (last_alert) < dateadd ('hour', -1, now ()))
       {
-        declare exit handler for sqlstate '*' { ; };
-        DB.DBA.WEBLOG_NEWSLETTER_NOTIFY_ADMIN (coll, 'subscribe requests are being throttled',
-          sprintf ('%d subscription confirmations were requested in the last hour (limit %d). Further requests are refused until the hour has passed. If you did not expect this, someone may be probing the subscribe form.', recent, cap));
+        registry_set (akey, datestring (now ()));
+        {
+          declare exit handler for sqlstate '*' { ; };
+          DB.DBA.WEBLOG_NEWSLETTER_NOTIFY_ADMIN (coll, 'subscribe requests are being throttled',
+            sprintf ('Subscription confirmations are being refused: %d in the last hour (limit %d), %d in the last day (limit %d). If you expect real sign-ups, raise weblog:newsletterMaxConfirmPerHour or weblog:newsletterMaxConfirmPerDay; if not, someone may be feeding addresses into the subscribe form. Unconfirmed requests are deleted after %s day(s).',
+              n_h, cap_h, n_d, cap_d, DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterPendingDays', '3')));
+        }
       }
     }
-    return 'We are receiving a lot of requests right now. Please try again in an hour.';
+    return 'We are receiving a lot of requests right now. Please try again later.';
   }
 
   -- Not predictable from the address or the clock: two random UUIDs.
@@ -959,6 +1088,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SUBSCRIBE (IN dav_collection VARCHAR, 
     insert into DB.DBA.WEBLOG_SUBSCRIBER (WS_DAV_COLLECTION, WS_EMAIL, WS_COUNTRY, WS_STATUS, WS_TOKEN, WS_SUBSCRIBED_AT)
       values (coll, email, country, 'pending', tok, now ());
   }
+  insert into DB.DBA.WEBLOG_SUBSCRIBE_LOG (WSL_AT, WSL_COLL, WSL_SRC) values (now (), coll, src);
   DB.DBA.WEBLOG_NEWSLETTER_TRY_DASHBOARD_REFRESH (coll);
 
   from_name := DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (coll, 'weblog:newsletterFromName', 'Weblog Newsletter');
