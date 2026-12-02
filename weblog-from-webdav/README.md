@@ -76,6 +76,16 @@ Set the sender (From name and address), the SMTP relay, and the base URL for ema
 
 Every email — confirmation, welcome (for imported subscribers), unsubscribe notice, digest, and immediate per-post — uses one newsletter layout: a logo, the weblog's name once in the masthead, then the message or posts (serif title, subtitle, date and reading time, a "Read the full post" button), and a footer with an unsubscribe link. Each is sent as plain text plus HTML, built to render in Gmail, Outlook and Apple Mail.
 
+**Shared links.** A link to a post (`<route>?post=<file>`) carries that post's own metadata, not the weblog's generic title, so a link pasted into LinkedIn, X, Facebook, Slack or Mastodon shows the post's title, description, image and video. The page head gets the post's title and description, a canonical link, Open Graph and Twitter card tags (`summary_large_image` when there is an image) and `article:published_time`. The page carries the same description twice, as RDFa 1.1 in the page and as JSON-LD in the head, so a consumer of either gets the same graph: a `schema:BlogPosting` with its headline, description, date, URL, `sameAs` (the DAV document) and `isPartOf` (the weblog as a `schema:Blog`), with the image as a `schema:ImageObject` and the video as a `schema:VideoObject`. Everything is read from the post, and relative URLs are made absolute:
+
+- **Image:** the post's `og:image`, `twitter:image` or JSON-LD image; otherwise its first real `<img>` (inline `data:` images and SVG are skipped, because platforms cannot fetch them); otherwise a `<video>` poster.
+- **Video:** `og:video`, a `<video>` or `<source>` file, or a YouTube or Vimeo embed.
+- **Title and description:** `og:title`, `twitter:title` or `<title>`; then `og:description`, `twitter:description`, the description meta tag or the `lede` paragraph.
+
+`article:published_time`, the RDFa date and the JSON-LD date carry a UTC offset. Virtuoso stores a post's time without a zone, in the zone its own clock uses, which is not always where the server sits (many installations run on UTC; check with `select now();` against the real UTC time). If that clock is not UTC, set the collection property `weblog:timezone`: `UTC` (the default), a fixed offset such as `+05:30`, a European city such as `Europe/Amsterdam` (standard time plus one hour from the last Sunday of March to the last Sunday of October), or a US or Canadian city such as `America/New_York` (standard time plus one hour from the second Sunday of March to the first Sunday of November). For a server on fixed standard time all year, use a fixed offset such as `-05:00`. An unrecognised value is treated as UTC.
+
+The weblog's front page carries site-level Open Graph tags. A post with no usable image is shared as a text card; adding an `og:image` to the post is the fix.
+
 The public page carries a tab icon: OpenLink's favicon by default. Set the collection property `weblog:faviconUrl` to an image URL to use your own, or to `none` for no icon.
 
 A digest carries at most the 10 newest unsent posts (a weblog that has never mailed anyone would otherwise send its whole archive in one message), shows a "N older posts" link for the rest, and stops adding posts before Gmail's roughly 102 KB clip point. Only a single-post email carries that post's own stylesheet.
