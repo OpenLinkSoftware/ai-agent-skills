@@ -4247,6 +4247,386 @@ CREATE PROCEDURE DB.DBA.WEBLOG_HTML_UNESCAPE (IN s VARCHAR)
 }
 ;
 
+-- ==========================================================================
+-- Social and RDFa metadata for a shared post link. A crawler that fetches
+-- <route>?post=<file> used to get the weblog's generic title and description
+-- and no image, because the post itself sits in an iframe. These helpers read
+-- the post's own head and return what a social card needs; index.vsp writes
+-- it into the page head (Open Graph, Twitter card) and into an RDFa block.
+-- Nothing is invented: every URL comes from the post, made absolute.
+-- ==========================================================================
+
+-- Make a URL found in a post absolute. data: and fragment-only values are
+-- not shareable, so they return NULL.
+CREATE PROCEDURE DB.DBA.WEBLOG_ABS_URL (IN u VARCHAR, IN site_base VARCHAR, IN coll_url VARCHAR)
+{
+  declare s varchar;
+  if (u is null) return null;
+  s := trim (DB.DBA.WEBLOG_HTML_UNESCAPE (trim (u)));
+  if (s = '') return null;
+  if (s like 'data:%' or s like 'javascript:%' or s like '#%' or s like 'mailto:%') return null;
+  if (s like 'http://%' or s like 'https://%') return s;
+  if (s like '//%') return concat ('https:', s);
+  if (s like '/%') return concat (site_base, s);
+  return concat (coll_url, s);
+}
+;
+
+-- The content="..." of the first <meta> whose name or property is k, in
+-- either attribute order. Empty string when there is none.
+CREATE PROCEDURE DB.DBA.WEBLOG_META_CONTENT (IN html VARCHAR, IN k VARCHAR)
+{
+  declare v varchar;
+  v := regexp_substr (concat ('(?is)<meta[[:space:]][^>]*?(?:name|property)[[:space:]]*=[[:space:]]*"', k, '"[^>]*?content[[:space:]]*=[[:space:]]*"([^"]*)"'), html, 1);
+  if (v is null)
+    v := regexp_substr (concat ('(?is)<meta[[:space:]][^>]*?content[[:space:]]*=[[:space:]]*"([^"]*)"[^>]*?(?:name|property)[[:space:]]*=[[:space:]]*"', k, '"'), html, 1);
+  if (v is null) return '';
+  return trim (v);
+}
+;
+
+-- ISO 8601 timestamp WITH its UTC offset for a stored (zone-less) DAV time.
+-- Virtuoso keeps RES_MOD_TIME without a time zone, in the server's local time,
+-- so the zone comes from the weblog:timezone collection property:
+--   blank or 'UTC' +00:00 (the default)
+--   '+HH:MM'      a fixed offset, no summer time
+--   'Europe/<c>'  a European city: its standard offset plus one hour from the
+--                 last Sunday of March to the last Sunday of October (both
+--                 switches at 01:00 UTC), e.g. Europe/Amsterdam = +01:00 / +02:00.
+--   'America/<c>' a US or Canadian city (New_York, Chicago, Denver, Los_Angeles,
+--                 Toronto ...): standard offset plus one hour from 02:00 local on
+--                 the second Sunday of March to 02:00 local on the first Sunday of
+--                 November, e.g. America/New_York = -05:00 / -04:00.
+-- An unrecognised value is treated as UTC.
+CREATE PROCEDURE DB.DBA.WEBLOG_PUBLISHED_ISO (IN dt DATETIME, IN tz VARCHAR := '')
+{
+  declare z, sgn, cet, wet, eet, use_, usc, usm, usp varchar;
+  declare base_min, eu, us, dst, off_min, y, dow, a, b integer;
+  declare utc, d_mar, d_oct, t_start, t_end datetime;
+  declare exit handler for sqlstate '*'
+  {
+    return sprintf ('%04d-%02d-%02dT%02d:%02d:%02d', year (dt), month (dt), dayofmonth (dt), hour (dt), minute (dt), second (dt));
+  };
+
+  z := lower (trim (coalesce (tz, '')));
+  cet := '|europe/amsterdam|europe/andorra|europe/belgrade|europe/berlin|europe/bratislava|europe/brussels|europe/budapest|europe/copenhagen|europe/gibraltar|europe/ljubljana|europe/luxembourg|europe/madrid|europe/malta|europe/monaco|europe/oslo|europe/paris|europe/podgorica|europe/prague|europe/rome|europe/san_marino|europe/sarajevo|europe/skopje|europe/stockholm|europe/tirane|europe/vaduz|europe/vatican|europe/vienna|europe/warsaw|europe/zagreb|europe/zurich|';
+  wet := '|europe/dublin|europe/lisbon|europe/london|';
+  eet := '|europe/athens|europe/bucharest|europe/helsinki|europe/kiev|europe/kyiv|europe/mariehamn|europe/riga|europe/sofia|europe/tallinn|europe/vilnius|';
+  use_ := '|america/new_york|america/detroit|america/toronto|us/eastern|';
+  usc := '|america/chicago|america/winnipeg|us/central|';
+  usm := '|america/denver|america/edmonton|us/mountain|';
+  usp := '|america/los_angeles|america/vancouver|us/pacific|';
+  base_min := 0;
+  eu := 0;
+  us := 0;
+  if (length (z) = 6 and (subseq (z, 0, 1) = '+' or subseq (z, 0, 1) = '-') and subseq (z, 3, 4) = ':')
+  {
+    base_min := atoi (subseq (z, 1, 3)) * 60 + atoi (subseq (z, 4, 6));
+    if (subseq (z, 0, 1) = '-') base_min := 0 - base_min;
+  }
+  else if (strstr (cet, concat ('|', z, '|')) is not null) { base_min := 60; eu := 1; }
+  else if (strstr (wet, concat ('|', z, '|')) is not null) { base_min := 0; eu := 1; }
+  else if (strstr (eet, concat ('|', z, '|')) is not null) { base_min := 120; eu := 1; }
+  else if (strstr (use_, concat ('|', z, '|')) is not null) { base_min := -300; us := 1; }
+  else if (strstr (usc, concat ('|', z, '|')) is not null) { base_min := -360; us := 1; }
+  else if (strstr (usm, concat ('|', z, '|')) is not null) { base_min := -420; us := 1; }
+  else if (strstr (usp, concat ('|', z, '|')) is not null) { base_min := -480; us := 1; }
+
+  dst := 0;
+  if (eu = 1)
+  {
+    -- the stored time is local standard-or-summer time; step back by the
+    -- standard offset to compare against the 01:00 UTC switch instants
+    utc := dateadd ('minute', 0 - base_min, dt);
+    y := year (utc);
+    d_mar := stringdate (sprintf ('%d-03-31 01:00:00', y));
+    dow := dayofweek (d_mar);
+    t_start := dateadd ('day', 0 - (dow - 1), d_mar);
+    d_oct := stringdate (sprintf ('%d-10-31 01:00:00', y));
+    dow := dayofweek (d_oct);
+    t_end := dateadd ('day', 0 - (dow - 1), d_oct);
+    if (utc >= t_start and utc < t_end) dst := 1;
+  }
+  if (us = 1)
+  {
+    -- the stored time is the local wall clock, so compare it directly with the
+    -- 02:00 local switches (the repeated hour on the November switch counts as summer time)
+    y := year (dt);
+    d_mar := stringdate (sprintf ('%d-03-08 02:00:00', y));
+    dow := dayofweek (d_mar);
+    t_start := dateadd ('day', mod (8 - dow, 7), d_mar);
+    d_oct := stringdate (sprintf ('%d-11-01 02:00:00', y));
+    dow := dayofweek (d_oct);
+    t_end := dateadd ('day', mod (8 - dow, 7), d_oct);
+    if (dt >= t_start and dt < t_end) dst := 1;
+  }
+  off_min := base_min + dst * 60;
+  sgn := '+';
+  if (off_min < 0) { sgn := '-'; off_min := 0 - off_min; }
+  a := off_min / 60;
+  b := mod (off_min, 60);
+  return sprintf ('%04d-%02d-%02dT%02d:%02d:%02d%s%02d:%02d', year (dt), month (dt), dayofmonth (dt), hour (dt), minute (dt), second (dt), sgn, a, b);
+}
+;
+
+-- vector (title, description, image, image_alt, video, video_poster, video_kind)
+-- for one post. Text fields come back as wide strings (safe to cut and to
+-- escape); URLs are absolute or ''. video_kind is 'file', 'embed' or ''.
+CREATE PROCEDURE DB.DBA.WEBLOG_POST_SOCIAL (IN dav_collection VARCHAR, IN filename VARCHAR, IN site_base VARCHAR, IN fallback_title VARCHAR := '')
+{
+  declare coll, coll_url, content, ttl, dsc, img, alt, vid, poster, vkind, v varchar;
+  declare exit handler for sqlstate '*' { return vector (DB.DBA.WEBLOG_UTF8_DECODE (coalesce (fallback_title, '')), '', '', '', '', '', ''); };
+
+  coll := trim (dav_collection);
+  if (subseq (coll, length (coll) - 1) <> '/') coll := concat (coll, '/');
+  coll_url := concat (site_base, coll);
+  content := '';
+  -- Cut the blob first: blob_to_string() refuses anything past ~10 MB (SR072).
+  for (select blob_to_string (subseq (RES_CONTENT, 0, case when length (RES_CONTENT) > 2000000 then 2000000 else length (RES_CONTENT) end)) as _c
+         from WS.WS.SYS_DAV_RES where RES_FULL_PATH = concat (coll, filename)) do
+  {
+    content := _c;
+  }
+  if (content is null or content = '')
+    return vector (DB.DBA.WEBLOG_UTF8_DECODE (coalesce (fallback_title, '')), '', '', '', '', '', '');
+
+  -- title
+  ttl := DB.DBA.WEBLOG_META_CONTENT (content, 'og:title');
+  if (ttl = '') ttl := DB.DBA.WEBLOG_META_CONTENT (content, 'twitter:title');
+  if (ttl = '')
+  {
+    v := regexp_substr ('(?is)<title[^>]*>([^<]*)</title>', content, 1);
+    if (v is not null) ttl := trim (v);
+  }
+  if (ttl = '') ttl := coalesce (fallback_title, '');
+  ttl := trim (DB.DBA.WEBLOG_HTML_UNESCAPE (ttl));
+
+  -- description
+  dsc := DB.DBA.WEBLOG_META_CONTENT (content, 'og:description');
+  if (dsc = '') dsc := DB.DBA.WEBLOG_META_CONTENT (content, 'twitter:description');
+  if (dsc = '') dsc := DB.DBA.WEBLOG_META_CONTENT (content, 'description');
+  if (dsc = '')
+  {
+    v := regexp_substr ('(?is)<p[^>]*class="[^"]*lede[^"]*"[^>]*>(.*?)</p>', content, 1);
+    if (v is not null)
+      dsc := trim (regexp_replace (regexp_replace (v, '<[^>]*>', ' ', 1, null), '[[:space:]]+', ' ', 1, null));
+  }
+  dsc := trim (DB.DBA.WEBLOG_HTML_UNESCAPE (dsc));
+
+  -- image: the post's own declaration first, then what it shows
+  img := DB.DBA.WEBLOG_ABS_URL (DB.DBA.WEBLOG_META_CONTENT (content, 'og:image'), site_base, coll_url);
+  if (img is null) img := DB.DBA.WEBLOG_ABS_URL (DB.DBA.WEBLOG_META_CONTENT (content, 'og:image:url'), site_base, coll_url);
+  if (img is null) img := DB.DBA.WEBLOG_ABS_URL (DB.DBA.WEBLOG_META_CONTENT (content, 'twitter:image'), site_base, coll_url);
+  if (img is null) img := DB.DBA.WEBLOG_ABS_URL (DB.DBA.WEBLOG_META_CONTENT (content, 'twitter:image:src'), site_base, coll_url);
+  if (img is null)
+    img := DB.DBA.WEBLOG_ABS_URL (regexp_substr ('(?is)"image"[[:space:]]*:[[:space:]]*(?:[[][[:space:]]*)?(?:[{][^}]*?"url"[[:space:]]*:[[:space:]]*)?"(https?://[^"]+)"', content, 1), site_base, coll_url);
+  if (img is null)
+    img := DB.DBA.WEBLOG_ABS_URL (regexp_substr ('(?is)<img[[:space:]][^>]*?src[[:space:]]*=[[:space:]]*"((?![^"]*[.]svg([?#][^"]*)?")(?:https?:)?//[^"]+|/[^"/][^"]*[.](?:png|jpe?g|gif|webp|avif)|[A-Za-z0-9_][^":]*[.](?:png|jpe?g|gif|webp|avif))"', content, 1), site_base, coll_url);
+  alt := DB.DBA.WEBLOG_META_CONTENT (content, 'og:image:alt');
+  if (alt = '') alt := DB.DBA.WEBLOG_META_CONTENT (content, 'twitter:image:alt');
+  alt := trim (DB.DBA.WEBLOG_HTML_UNESCAPE (alt));
+
+  -- video: a declared one, a <video> file, or a YouTube/Vimeo embed
+  vkind := '';
+  vid := DB.DBA.WEBLOG_ABS_URL (DB.DBA.WEBLOG_META_CONTENT (content, 'og:video:secure_url'), site_base, coll_url);
+  if (vid is null) vid := DB.DBA.WEBLOG_ABS_URL (DB.DBA.WEBLOG_META_CONTENT (content, 'og:video'), site_base, coll_url);
+  if (vid is not null) vkind := 'file';
+  if (vid is null)
+  {
+    vid := DB.DBA.WEBLOG_ABS_URL (regexp_substr ('(?is)<video[^>]*?[[:space:]]src[[:space:]]*=[[:space:]]*"([^"]+)"', content, 1), site_base, coll_url);
+    if (vid is null)
+      vid := DB.DBA.WEBLOG_ABS_URL (regexp_substr ('(?is)<video[^>]*>.*?<source[^>]*?src[[:space:]]*=[[:space:]]*"([^"]+)"', content, 1), site_base, coll_url);
+    if (vid is not null) vkind := 'file';
+  }
+  if (vid is null)
+  {
+    vid := DB.DBA.WEBLOG_ABS_URL (regexp_substr ('(?is)<iframe[^>]*?src[[:space:]]*=[[:space:]]*"((?:https?:)?//(?:www[.])?(?:youtube(?:-nocookie)?[.]com/embed/|player[.]vimeo[.]com/video/)[^"]+)"', content, 1), site_base, coll_url);
+    if (vid is not null) vkind := 'embed';
+  }
+  poster := DB.DBA.WEBLOG_ABS_URL (regexp_substr ('(?is)<video[^>]*?poster[[:space:]]*=[[:space:]]*"([^"]+)"', content, 1), site_base, coll_url);
+  if (img is null and poster is not null) img := poster;
+
+  dsc := DB.DBA.WEBLOG_UTF8_DECODE (dsc);
+  if (length (dsc) > 300) dsc := concat (subseq (dsc, 0, 297), '...');
+  return vector (DB.DBA.WEBLOG_UTF8_DECODE (ttl), dsc, coalesce (img, ''), DB.DBA.WEBLOG_UTF8_DECODE (alt),
+                 coalesce (vid, ''), coalesce (poster, ''), vkind);
+}
+;
+
+-- Head tags for the page: Open Graph, Twitter card and a canonical link for a
+-- selected post, or site-level Open Graph for the weblog's own front page.
+CREATE PROCEDURE DB.DBA.WEBLOG_POST_HEAD_TAGS (IN soc ANY, IN canonical VARCHAR, IN blog_title VARCHAR, IN blog_desc ANY, IN published VARCHAR, IN is_post INTEGER, IN blog_url VARCHAR)
+{
+  declare r any;
+  declare ttl, dsc, img, alt, vid, vkind, vtype, ext varchar;
+  r := '';
+  if (is_post = 1 and soc is not null)
+  {
+    ttl := aref (soc, 0); dsc := aref (soc, 1); img := aref (soc, 2); alt := aref (soc, 3);
+    vid := aref (soc, 4); vkind := aref (soc, 6);
+    r := concat (r, sprintf ('  <link rel="canonical" href="%V" />\n', canonical));
+    r := concat (r, '  <meta property="og:type" content="article" />\n');
+    r := concat (r, sprintf ('  <meta property="og:site_name" content="%V" />\n', blog_title));
+    r := concat (r, sprintf ('  <meta property="og:url" content="%V" />\n', canonical));
+    r := concat (r, sprintf ('  <meta property="og:title" content="%V" />\n', ttl));
+    if (length (dsc) > 0) r := concat (r, sprintf ('  <meta property="og:description" content="%V" />\n', dsc));
+    if (published <> '') r := concat (r, sprintf ('  <meta property="article:published_time" content="%V" />\n', published));
+    if (img <> '')
+    {
+      r := concat (r, sprintf ('  <meta property="og:image" content="%V" />\n', img));
+      if (length (alt) > 0) r := concat (r, sprintf ('  <meta property="og:image:alt" content="%V" />\n', alt));
+    }
+    if (vid <> '')
+    {
+      declare vpath varchar;
+      declare qpos, dpos integer;
+      vpath := vid;
+      qpos := strchr (vpath, '?');
+      if (qpos is not null) vpath := subseq (vpath, 0, qpos);
+      qpos := strchr (vpath, '#');
+      if (qpos is not null) vpath := subseq (vpath, 0, qpos);
+      dpos := strrchr (vpath, '.');
+      ext := '';
+      if (dpos is not null) ext := lower (subseq (vpath, dpos + 1));
+      vtype := 'video/mp4';
+      if (vkind = 'embed') vtype := 'text/html';
+      else if (ext = 'webm') vtype := 'video/webm';
+      else if (ext = 'ogv') vtype := 'video/ogg';
+      else if (ext = 'mov') vtype := 'video/quicktime';
+      r := concat (r, sprintf ('  <meta property="og:video" content="%V" />\n', vid));
+      r := concat (r, sprintf ('  <meta property="og:video:type" content="%V" />\n', vtype));
+    }
+    if (img <> '')
+      r := concat (r, '  <meta name="twitter:card" content="summary_large_image" />\n');
+    else
+      r := concat (r, '  <meta name="twitter:card" content="summary" />\n');
+    r := concat (r, sprintf ('  <meta name="twitter:title" content="%V" />\n', ttl));
+    if (length (dsc) > 0) r := concat (r, sprintf ('  <meta name="twitter:description" content="%V" />\n', dsc));
+    if (img <> '')
+    {
+      r := concat (r, sprintf ('  <meta name="twitter:image" content="%V" />\n', img));
+      if (length (alt) > 0) r := concat (r, sprintf ('  <meta name="twitter:image:alt" content="%V" />\n', alt));
+    }
+  }
+  else
+  {
+    r := concat (r, '  <meta property="og:type" content="website" />\n');
+    r := concat (r, sprintf ('  <meta property="og:site_name" content="%V" />\n', blog_title));
+    r := concat (r, sprintf ('  <meta property="og:url" content="%V" />\n', blog_url));
+    r := concat (r, sprintf ('  <meta property="og:title" content="%V" />\n', blog_title));
+    if (length (blog_desc) > 0) r := concat (r, sprintf ('  <meta property="og:description" content="%V" />\n', blog_desc));
+    r := concat (r, '  <meta name="twitter:card" content="summary" />\n');
+  }
+  return r;
+}
+;
+
+-- RDFa 1.1 for the post shown on the page (schema.org BlogPosting, its image
+-- and video as typed objects, and the Blog it belongs to). The meta and link
+-- elements carry the data; nothing is displayed.
+CREATE PROCEDURE DB.DBA.WEBLOG_POST_RDFA (IN soc ANY, IN canonical VARCHAR, IN blog_title VARCHAR, IN published VARCHAR, IN dav_url VARCHAR, IN blog_url VARCHAR)
+{
+  declare r any;
+  declare ttl, dsc, img, alt, vid, poster, vkind varchar;
+  if (soc is null) return '';
+  ttl := aref (soc, 0); dsc := aref (soc, 1); img := aref (soc, 2); alt := aref (soc, 3);
+  vid := aref (soc, 4); poster := aref (soc, 5); vkind := aref (soc, 6);
+  r := sprintf ('<div class="post-rdfa" hidden="hidden" vocab="http://schema.org/" typeof="BlogPosting" resource="%V">', canonical);
+  r := concat (r, sprintf ('<meta property="headline" content="%V"/>', ttl));
+  if (length (dsc) > 0) r := concat (r, sprintf ('<meta property="description" content="%V"/>', dsc));
+  r := concat (r, sprintf ('<link property="url" href="%V"/>', canonical));
+  r := concat (r, sprintf ('<link property="mainEntityOfPage" href="%V"/>', canonical));
+  r := concat (r, sprintf ('<link property="sameAs" href="%V"/>', dav_url));
+  if (published <> '') r := concat (r, sprintf ('<meta property="datePublished" content="%V"/>', published));
+  if (img <> '')
+  {
+    r := concat (r, '<span property="image" typeof="ImageObject">');
+    r := concat (r, sprintf ('<link property="contentUrl" href="%V"/><link property="url" href="%V"/>', img, img));
+    if (length (alt) > 0) r := concat (r, sprintf ('<meta property="caption" content="%V"/>', alt));
+    r := concat (r, '</span>');
+  }
+  if (vid <> '')
+  {
+    r := concat (r, '<span property="video" typeof="VideoObject">');
+    r := concat (r, sprintf ('<meta property="name" content="%V"/>', ttl));
+    if (length (dsc) > 0) r := concat (r, sprintf ('<meta property="description" content="%V"/>', dsc));
+    if (vkind = 'embed')
+      r := concat (r, sprintf ('<link property="embedUrl" href="%V"/>', vid));
+    else
+      r := concat (r, sprintf ('<link property="contentUrl" href="%V"/>', vid));
+    if (poster <> '') r := concat (r, sprintf ('<link property="thumbnailUrl" href="%V"/>', poster));
+    else if (img <> '') r := concat (r, sprintf ('<link property="thumbnailUrl" href="%V"/>', img));
+    r := concat (r, '</span>');
+  }
+  r := concat (r, sprintf ('<span property="isPartOf" typeof="Blog" resource="%V"><meta property="name" content="%V"/></span>', blog_url, blog_title));
+  r := concat (r, '</div>');
+  return r;
+}
+;
+
+-- Escape a value for a JSON string inside an inline <script>. < > & are written
+-- as \u escapes so a title or description can never close the script element.
+CREATE PROCEDURE DB.DBA.WEBLOG_JSON_ESC (IN s ANY)
+{
+  declare r any;
+  if (s is null) return '';
+  r := s;
+  -- replace() needs its patterns to match the string's width: work on UTF-8 bytes
+  if (iswidestring (r)) r := charset_recode (r, '_WIDE_', 'UTF-8');
+  r := replace (r, '\\', '\\\\');
+  r := replace (r, '"', '\\"');
+  r := replace (r, chr (10), '\\n');
+  r := replace (r, chr (13), '\\r');
+  r := replace (r, chr (9), '\\t');
+  r := replace (r, '<', '\\u003c');
+  r := replace (r, '>', '\\u003e');
+  r := replace (r, '&', '\\u0026');
+  return r;
+}
+;
+
+-- JSON-LD for the post shown on the page: the same schema.org BlogPosting,
+-- ImageObject, VideoObject and Blog that WEBLOG_POST_RDFA writes as RDFa, so
+-- a consumer of either gets the same graph. IRI values are {"@id": ...}.
+CREATE PROCEDURE DB.DBA.WEBLOG_POST_JSONLD (IN soc ANY, IN canonical VARCHAR, IN blog_title VARCHAR, IN published VARCHAR, IN dav_url VARCHAR, IN blog_url VARCHAR)
+{
+  declare r any;
+  declare ttl, dsc, img, alt, vid, poster, vkind varchar;
+  if (soc is null) return '';
+  ttl := aref (soc, 0); dsc := aref (soc, 1); img := aref (soc, 2); alt := aref (soc, 3);
+  vid := aref (soc, 4); poster := aref (soc, 5); vkind := aref (soc, 6);
+  r := '  <script type="application/ld+json">{"@context":{"@vocab":"http://schema.org/","@language":"en"},"@type":"BlogPosting"';
+  r := concat (r, ',"@id":"', DB.DBA.WEBLOG_JSON_ESC (canonical), '"');
+  r := concat (r, ',"url":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (canonical), '"}');
+  r := concat (r, ',"mainEntityOfPage":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (canonical), '"}');
+  r := concat (r, ',"sameAs":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (dav_url), '"}');
+  r := concat (r, ',"headline":"', DB.DBA.WEBLOG_JSON_ESC (ttl), '"');
+  if (length (dsc) > 0) r := concat (r, ',"description":"', DB.DBA.WEBLOG_JSON_ESC (dsc), '"');
+  if (published <> '') r := concat (r, ',"datePublished":"', DB.DBA.WEBLOG_JSON_ESC (published), '"');
+  if (img <> '')
+  {
+    r := concat (r, ',"image":{"@type":"ImageObject","contentUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (img), '"},"url":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (img), '"}');
+    if (length (alt) > 0) r := concat (r, ',"caption":"', DB.DBA.WEBLOG_JSON_ESC (alt), '"');
+    r := concat (r, '}');
+  }
+  if (vid <> '')
+  {
+    r := concat (r, ',"video":{"@type":"VideoObject","name":"', DB.DBA.WEBLOG_JSON_ESC (ttl), '"');
+    if (length (dsc) > 0) r := concat (r, ',"description":"', DB.DBA.WEBLOG_JSON_ESC (dsc), '"');
+    if (vkind = 'embed')
+      r := concat (r, ',"embedUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (vid), '"}');
+    else
+      r := concat (r, ',"contentUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (vid), '"}');
+    if (poster <> '') r := concat (r, ',"thumbnailUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (poster), '"}');
+    else if (img <> '') r := concat (r, ',"thumbnailUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (img), '"}');
+    r := concat (r, '}');
+  }
+  r := concat (r, ',"isPartOf":{"@type":"Blog","@id":"', DB.DBA.WEBLOG_JSON_ESC (blog_url), '","name":"', DB.DBA.WEBLOG_JSON_ESC (blog_title), '"}');
+  r := concat (r, '}</script>', chr (10));
+  return r;
+}
+;
+
 -- Shared, persistent helper: read a custom WebDAV property set on a
 -- COLLECTION resource (not a post), the config mechanism for weblog:skin,
 -- weblog:newsletterEnabled and friends. Falls back to default_val when the
@@ -5733,14 +6113,43 @@ next_row: ;
 '', ''{{WEBLOG_TITLE}}'', site_base));
     return;
   }
+  -- Social and RDFa metadata for the post this page shows (a ?post= link a
+  -- crawler follows, or the latest post on the front page).
+  declare soc any;
+  declare soc_canon, soc_pub, soc_dav varchar;
+  declare hd_title, hd_desc any;
+  soc := null;
+  soc_canon := '''';
+  soc_pub := '''';
+  soc_dav := '''';
+  hd_title := ''{{WEBLOG_TITLE}}'';
+  hd_desc := ''{{WEBLOG_TAGLINE}}'';
+  if (n > 0 and q = '''')
+  {
+    declare sn varchar;
+    declare sm datetime;
+    sn := aref (aref (posts, idx), 0);
+    sm := aref (aref (posts, idx), 1);
+    soc := DB.DBA.WEBLOG_POST_SOCIAL (''{{DAV_COLLECTION}}'', sn, site_base, aref (aref (posts, idx), 2));
+    soc_canon := sprintf (''%s{{PUBLIC_ROUTE}}?post=%U'', site_base, sn);
+    soc_dav := sprintf (''%s{{DAV_COLLECTION}}%U'', site_base, sn);
+    soc_pub := DB.DBA.WEBLOG_PUBLISHED_ISO (sm, DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (''{{DAV_COLLECTION}}'', ''weblog:timezone'', ''''));
+    if (post_selected = 1)
+    {
+      hd_title := concat (aref (soc, 0), '' | '', ''{{WEBLOG_TITLE}}'');
+      if (length (aref (soc, 1)) > 0) hd_desc := aref (soc, 1);
+    }
+  }
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" prefix="og: https://ogp.me/ns# article: https://ogp.me/ns/article# schema: http://schema.org/">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title><?= ''{{WEBLOG_TITLE}}'' ?></title>
-  <meta name="description" content="{{WEBLOG_TAGLINE}}" />
+  <title><?vsp http (sprintf (''%V'', hd_title)); ?></title>
+  <meta name="description" content="<?vsp http (sprintf (''%V'', hd_desc)); ?>" />
+  <?vsp http (DB.DBA.WEBLOG_POST_HEAD_TAGS (soc, soc_canon, ''{{WEBLOG_TITLE}}'', hd_desc, soc_pub, post_selected, concat (site_base, ''{{PUBLIC_ROUTE}}''))); ?>
+  <?vsp http (DB.DBA.WEBLOG_POST_JSONLD (soc, soc_canon, ''{{WEBLOG_TITLE}}'', soc_pub, soc_dav, concat (site_base, ''{{PUBLIC_ROUTE}}''))); ?>
   <link rel="alternate" type="application/rss+xml"  title="<?= ''{{WEBLOG_TITLE}}'' ?> (RSS 2.0)"  href="{{PUBLIC_ROUTE}}?feed=rss" />
   <link rel="alternate" type="application/atom+xml" title="<?= ''{{WEBLOG_TITLE}}'' ?> (Atom 1.0)" href="{{PUBLIC_ROUTE}}?feed=atom" />
   <link rel="service"   type="application/atomsvc+xml" title="AtomPub Service" href="{{PUBLIC_ROUTE}}?feed=atomPub" />
@@ -6085,6 +6494,7 @@ next_row: ;
     {
       declare permalink_url varchar;
       permalink_url := sprintf (''%s{{DAV_COLLECTION}}%U'', site_base, cname);
+      http (DB.DBA.WEBLOG_POST_RDFA (soc, soc_canon, ''{{WEBLOG_TITLE}}'', soc_pub, permalink_url, concat (site_base, ''{{PUBLIC_ROUTE}}'')));
       http (sprintf (''<div class="post-meta">Published %V &middot; <a class="post-permalink" href="%V" target="_top" rel="noopener noreferrer">WebDAV Permalink</a></div>'', cdate, permalink_url));
     }
     if (cext = ''html'')
@@ -6172,6 +6582,7 @@ next_row: ;
     {
       declare permalink_url varchar;
       permalink_url := sprintf (''%s{{DAV_COLLECTION}}%U'', site_base, cname);
+      http (DB.DBA.WEBLOG_POST_RDFA (soc, soc_canon, ''{{WEBLOG_TITLE}}'', soc_pub, permalink_url, concat (site_base, ''{{PUBLIC_ROUTE}}'')));
       http (sprintf (''<div class="post-meta">Published %V &middot; <a class="post-permalink" href="%V" target="_top" rel="noopener noreferrer">WebDAV Permalink</a></div>'', cdate, permalink_url));
     }
     http (sprintf (''<div class="post-body"><iframe class="post-frame" src="{{PUBLIC_ROUTE}}?raw=%U" title="%V" loading="lazy" sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation"></iframe></div>'', cname, DB.DBA.WEBLOG_UTF8_DECODE (ctitle)));
