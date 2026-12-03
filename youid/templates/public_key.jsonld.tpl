@@ -1,5 +1,7 @@
 {
     "@context": {
+    "sec": "https://w3id.org/security#",
+    "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
         "owl": "http://www.w3.org/2002/07/owl#", 
         "rdfs": "http://www.w3.org/2000/01/rdf-schema#", 
         "oplcert": "http://www.openlinksw.com/schemas/cert#", 
@@ -43,6 +45,7 @@
     }, 
 
   "@graph": [
+    {"@id": "%{webid}", "cert:key": {"@id": "%{jsonld_pubkey_url}#PublicKey"}},
     {
       "@id": "%{jsonld_pubkey_url}", 
       "foaf:primaryTopic": "%{jsonld_pubkey_url}#PublicKey"
@@ -58,15 +61,8 @@
     },
     {
       "@id": "%{jsonld_pubkey_url}#PublicKey",
-      "@type": "cert:RSAPublicKey",
-      "cert:exponent": {
-        "@value": "%{exponent}",
-        "@type": "xsd:int"
-      },
-      "cert:modulus": {
-        "@value": "%{modulus}",
-        "@type": "xsd:hexBinary"
-      },
+      "@type": "%{public_key_type}",
+%{key_properties_jsonld}
       "owl:sameAs": [
         {
          "@id": "%{fingerprint_ni}"

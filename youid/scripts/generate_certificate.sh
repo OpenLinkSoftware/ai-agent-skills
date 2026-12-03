@@ -13,7 +13,7 @@
 #       --common-name <name> --webid <uri> \
 #       [--email <email>] [--org <org>] [--country <country>] [--state <state>] \
 #       [--password <password>] [--output-dir <dir>] [--validity-days <days>] \
-#       [--key-type rsa|ed25519]   (ed25519: self-signed only; required for Cloudflare Web Bot Auth) \
+#       [--key-type rsa|ecdsa-p256|ecdsa-p384|ed25519]   (ed25519: self-signed only; required for Cloudflare Web Bot Auth) \
 #       [--password-file <file>] [--ca-p12 <file>] [--ca-password-file <file>] [--ca-url <url>] \
 #       [--acme-domain <domain>] [--acme-email <email>] [--zerossl-api-key <key>] \
 #       [--acme-staging]
@@ -131,13 +131,22 @@ if [ -z "$CN" ] || [ -z "$WEBID" ]; then
     exit 1
 fi
 
-if [ "$KEY_TYPE" != "rsa" ] && [ "$KEY_TYPE" != "ed25519" ]; then
-    echo "Error: --key-type must be rsa or ed25519"
+if [[ ! "$KEY_TYPE" =~ ^(rsa|ecdsa-p256|ecdsa-p384|ed25519)$ ]]; then
+    echo "Error: --key-type must be rsa, ecdsa-p256, ecdsa-p384 or ed25519"
     exit 1
 fi
 if [ "$KEY_TYPE" = "ed25519" ] && [ "$MODE" != "self-signed" ] && [ "$MODE" != "direct-self-signed" ]; then
     echo "Error: --key-type ed25519 is supported for --mode self-signed only"
     exit 1
+fi
+
+python3 -c 'from cryptography import x509; from cryptography.hazmat.primitives.serialization import pkcs12' || {
+    echo "Error: install cryptography for this Python interpreter before certificate generation" >&2
+    exit 1
+}
+
+if { [ "$MODE" = "letsencrypt" ] || [ "$MODE" = "zerossl" ]; } && [ "$KEY_TYPE" != "rsa" ]; then
+    echo "Error: ACME workflows currently support RSA only" >&2; exit 1
 fi
 
 if [ "$MODE" = "letsencrypt" ] || [ "$MODE" = "zerossl" ]; then
@@ -365,9 +374,18 @@ export YOUID_META_pdp_mail_sha1="${PDP_MAIL_SHA1}"
 export YOUID_META_ca_cert_url="${CA_CERT_URL}"
 export YOUID_META_cert_type="${MODE}"
 export YOUID_META_key_type="${KEY_TYPE}"
-python3 - "$OUT_DIR/cert_data.json" <<'PYMETA'
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 - "$OUT_DIR/cert_data.json" <<'PYMETA'
 import os, json, sys, html
 data = {k.removeprefix('YOUID_META_'): v for k, v in os.environ.items() if k.startswith('YOUID_META_')}
+from pathlib import Path
+from cryptography import x509
+from public_key import describe
+cert = x509.load_pem_x509_certificate(Path(sys.argv[1]).with_name('cert.pem').read_bytes())
+actual = describe(cert.public_key())
+if actual['key_type'] != data['key_type']:
+    raise ValueError('Issued certificate algorithm differs from requested algorithm')
+data.update(actual)
+data['signature_algorithm'] = cert.signature_algorithm_oid._name
 email = data['subj_email']
 data['subj_email_mailto'] = 'mailto:' + email
 data['subj_email_mailto_href'] = '<a href="mailto:' + html.escape(email, quote=True) + '">' + html.escape(email) + '</a>'

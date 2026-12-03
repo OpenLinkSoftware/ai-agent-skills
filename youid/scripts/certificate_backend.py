@@ -16,9 +16,10 @@ import urllib.request
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from public_key import new_key
 
 
 def password_file(path, env):
@@ -58,8 +59,14 @@ def generate(a):
                   (NameOID.ORGANIZATION_NAME, a.org), (NameOID.COUNTRY_NAME, a.country),
                   (NameOID.STATE_OR_PROVINCE_NAME, a.state)]
     subject = x509.Name([x509.NameAttribute(oid, value) for oid, value in attributes if value])
-    key = ed25519.Ed25519PrivateKey.generate() if a.key_type == 'ed25519' else rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    algorithm = None if a.key_type == 'ed25519' else hashes.SHA512()
+    key = new_key(a.key_type)
+    def signing_hash(private):
+        if isinstance(private, ed25519.Ed25519PrivateKey):
+            return None
+        if isinstance(private, ec.EllipticCurvePrivateKey):
+            return hashes.SHA256() if private.key_size == 256 else hashes.SHA384()
+        return hashes.SHA512()
+    algorithm = signing_hash(key)
     san_names = [x509.UniformResourceIdentifier(a.webid)]
     if a.email:
         san_names.append(x509.RFC822Name(a.email))
@@ -71,7 +78,7 @@ def generate(a):
     ca_key, ca, chain = None, None, []
     new_ca = a.mode == 'self-signed' and bool(a.email)
     if new_ca:
-        ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        ca_key = new_key(a.key_type)
         ca_subject = x509.Name([x509.NameAttribute(oid, a.common_name+' CA' if oid == NameOID.COMMON_NAME else value) for oid, value in attributes if value])
         ca = (x509.CertificateBuilder().subject_name(ca_subject).issuer_name(ca_subject)
               .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
@@ -80,7 +87,7 @@ def generate(a):
               .add_extension(x509.KeyUsage(True, False, False, False, False, True, True, False, False), critical=True)
               .add_extension(usage, critical=False).add_extension(san, critical=False)
               .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
-              .sign(ca_key, hashes.SHA512()))
+              .sign(ca_key, signing_hash(ca_key)))
         chain = [ca]
     elif a.mode == 'local-ca' and a.ca_p12:
         ca_key, ca, extra = pkcs12.load_key_and_certificates(Path(a.ca_p12).read_bytes(), password_file(a.ca_password_file, 'YOUID_CA_PASSWORD') or None)
@@ -143,13 +150,19 @@ def generate(a):
             raise ValueError('CA returned an issuing certificate instead of a personal certificate')
     else:
         signing_key = ca_key or key
-        cert = builder.sign(signing_key, None if isinstance(signing_key, ed25519.Ed25519PrivateKey) else hashes.SHA512())
+        cert = builder.sign(signing_key, signing_hash(signing_key))
     # Validate the final certificate, key binding, and issuer chain before output.
-    if not cert.not_valid_before_utc <= now < cert.not_valid_after_utc:
+    validation_now = datetime.now(timezone.utc)
+    if not cert.not_valid_before_utc <= validation_now < cert.not_valid_after_utc:
         raise ValueError('Personal certificate is not currently valid')
     if not cert.extensions.get_extension_for_class(x509.KeyUsage).value.digital_signature:
         raise ValueError('Personal certificate does not permit digital signatures')
+    final_ku = cert.extensions.get_extension_for_class(x509.KeyUsage).value
+    if a.key_type.startswith('ecdsa-') and (final_ku.key_encipherment or final_ku.key_agreement):
+        raise ValueError('ECDSA signing certificate must not claim encryption or key agreement')
     final_usage = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    if ExtendedKeyUsageOID.CLIENT_AUTH not in final_usage:
+        raise ValueError('Personal certificate does not permit clientAuth')
     if a.email and ExtendedKeyUsageOID.EMAIL_PROTECTION not in final_usage:
         raise ValueError('Personal certificate does not permit emailProtection')
     cert.verify_directly_issued_by(ca or cert)

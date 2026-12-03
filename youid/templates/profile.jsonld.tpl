@@ -14,6 +14,7 @@
     "sec": "https://w3id.org/security#"
   },
   "@graph": [
+    {"@id": "%{webid}", "cert:key": {"@id": "%{jsonld_pubkey_url}#PublicKey"}},
     {
       "@id": "%{card_ident_url}",
       "cert:key": {
@@ -28,15 +29,8 @@
     },
     {
       "@id": "%{jsonld_pubkey_url}#PublicKey",
-      "@type": "cert:RSAPublicKey",
-      "cert:exponent": {
-        "@type": "xsd:int",
-        "@value": "%{exponent}"
-      },
-      "cert:modulus": {
-        "@type": "xsd:hexBinary",
-        "@value": "%{modulus}"
-      },
+      "@type": "%{public_key_type}",
+%{key_properties_jsonld}
       "owl:sameAs": [
         {
          "@id": "%{fingerprint_ni}"

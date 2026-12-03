@@ -1,3 +1,4 @@
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rsa: <http://www.w3.org/ns/auth/rsa#> .
 @prefix cert: <http://www.w3.org/ns/auth/cert#> .
 @prefix oplcert: <http://www.openlinksw.com/schemas/cert#> .
@@ -13,9 +14,8 @@
 
 <%{card_ident_url}>    cert:key <%{pubkey_url}#PublicKey> . 
 <%{prof_url}#identity>    cert:key <%{pubkey_url}#PublicKey> . 
-<%{pubkey_url}#PublicKey>    a cert:RSAPublicKey ; 
-         cert:modulus "%{modulus}"^^xsd:hexBinary ; 
-         cert:exponent "%{exponent}"^^xsd:int ;
+<%{pubkey_url}#PublicKey>    a %{public_key_type} ;
+%{key_properties_ttl}
          owl:sameAs <%{fingerprint_ni}>, <%{fingerprint_di}> . 
 
 <%{prof_url}#identity> oplcert:hasCertificate <%{cert_url}#cert> . 
@@ -142,3 +142,5 @@ a foaf:profileDocument , oplcert:Certificate ;
 !{nostr_agent}<%{webid}> oplcert:hasIdentityDelegate <%{nostr_did}> .
 
 
+
+<%{webid}> cert:key <%{pubkey_url}#PublicKey> .

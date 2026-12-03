@@ -10,6 +10,7 @@ import subprocess
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.serialization import pkcs12
+from public_key import describe
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 
@@ -31,6 +32,13 @@ def validate(folder, password):
     assert ExtendedKeyUsageOID.CLIENT_AUTH in eku, 'clientAuth is required'
     san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert meta['webid'] in san.get_values_for_type(x509.UniformResourceIdentifier), 'WebID SAN mismatch'
+    assert meta.get('signature_algorithm') == cert.signature_algorithm_oid._name, 'Certificate signature algorithm metadata mismatch'
+    actual = describe(cert.public_key())
+    for field, value in actual.items():
+        assert meta.get(field) == value, 'Public key metadata mismatch: '+field
+    if actual['key_type'].startswith('ecdsa-'):
+        ku = cert.extensions.get_extension_for_class(x509.KeyUsage).value
+        assert not ku.key_encipherment and not ku.key_agreement, 'ECDSA signing key has inappropriate encryption usage'
     email = meta.get('subj_email', '')
     if email:
         assert email in san.get_values_for_type(x509.RFC822Name), 'Email SAN mismatch'
@@ -44,7 +52,7 @@ def validate(folder, password):
         assert cert.not_valid_after_utc <= ca.not_valid_after_utc, 'Personal lifetime exceeds its issuer'
         assert chain and chain[0].fingerprint(hashes.SHA256()) == ca.fingerprint(hashes.SHA256()), 'Personal bundle does not include its issuer'
         assert (out/'cert-chain.pem').read_bytes() == (out/'cert.pem').read_bytes()+(out/'ca.pem').read_bytes(), 'Combined chain does not match the public certificates'
-        for purpose in (['smimesign', 'smimeencrypt', 'sslclient'] if email else ['sslclient']):
+        for purpose in ((['smimesign', 'smimeencrypt', 'sslclient'] if meta['key_type'] == 'rsa' else ['smimesign', 'sslclient']) if email else ['sslclient']):
             subprocess.run(['openssl', 'verify', '-purpose', purpose, '-CAfile', str(out/'ca.pem'), str(out/'cert.pem')], capture_output=True, check=True)
     else:
         assert not chain, 'Direct self-signing unexpectedly includes an issuer chain'

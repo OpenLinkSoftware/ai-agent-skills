@@ -23,15 +23,27 @@ to both newly created certificates. The app's fixed 60 days and a suggested
 12-month duration are not defaults for this skill. Existing-CA issuance caps the personal certificate's lifetime at
 the issuer's expiry and rejects expired, non-CA, or mismatched credentials.
 
-Python 3 with `cryptography` is required for local modes and credential validation.
-The full identity workflow also retains its existing `rdflib` dependency.
+Python 3 with `cryptography` (42 or later) is required for certificate generation, public-key metadata extraction, and credential validation.
+The full identity workflow requires `rdflib`, `beautifulsoup4`, and `pyRdfa3` to parse and validate all public representations before delivery.
 Do not overwrite or silently renew existing credentials: choose a fresh output
 directory and obtain explicit authorization before replacing a deployed identity.
 
 ## Certificate fields and intentional improvements
 
-- Both CA and personal keys are distinct RSA-2048 keys by default; RSA
-  certificates use SHA-512, as in the application.
+- Elicit the algorithm before generation: RSA-2048, ECDSA P-256 or P-384.
+  The CLI retains RSA as a compatibility default; agent workflows must not silently
+  choose it. A new companion CA uses the same selected algorithm/curve with a
+  distinct private key. Confirm this paired choice with the user. For a different
+  issuer algorithm, explicitly select an existing CA bundle.
+- RSA issuer signatures use SHA-512; P-256 issuers use ECDSA/SHA-256, P-384
+  issuers use ECDSA/SHA-384. The issuer key determines the certificate signature
+  algorithm, independently of the personal key. Ed25519 uses its intrinsic hash.
+- Pass `--key-type rsa|ecdsa-p256|ecdsa-p384|ed25519`, or orchestrator `-K TYPE`.
+  EC supports local modes and CSR issuance. Existing CA private keys are never
+  copied to the personal output. ACME remains RSA-only and rejects other choices.
+- ECDSA personal keys have `digitalSignature` and no `keyEncipherment` or
+  `keyAgreement`; they support signing. Do not advertise S/MIME encryption from
+  these signing-only credentials. See [ECDSA interoperability](ecdsa-interoperability.md).
 - CA: critical `CA:TRUE`, certificate-signing permission, a path-length limit of
   zero, and a separate protected private bundle. Do not install `ca.p12` in a
   mail client; import the **public** CA certificate for email trust.
@@ -94,12 +106,14 @@ Before delivery run:
 
 ```bash
 python3 scripts/validate_credentials.py /path/to/new-output
+python3 scripts/validate_profiles.py /path/to/new-output
 python3 scripts/test_certificate_generation.py
+python3 scripts/test_ecdsa_interop.py
 ```
 
 The first command verifies final certificates and private-key pairing, validity,
 WebID/email SAN, EKU, distinct CA/subject keys, PKCS#12 chains, and OpenSSL
-`smimesign`, `smimeencrypt`, and `sslclient` purposes. It is automatically run for local credential modes by
+`smimesign` and `sslclient` purposes; RSA email credentials additionally check `smimeencrypt`. Public key metadata (algorithm, curve, coordinates, and SPKI PEM) must match the actual certificate. It is automatically run for local credential modes by
 `generate_identity.sh` before rendering profiles. ACME retains its separate
 provider-chain checks; live ACME issuance is not exercised by the offline suite. Missing companion CA files in
 the email-enabled default mode are a failure, not a successful simplified run.
