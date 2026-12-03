@@ -282,6 +282,35 @@ Required adaptations before reuse:
 - When extracting a `<style>` block from a template, **strip the source file's own `<style>`/`</style>` boundary lines** before re-wrapping. A nested `<style><style>` corrupts parsing of the first rule through error recovery and has silently eaten an entire `:root` custom-property definition.
 - Pass `include_markdown=False` to `attribution_footer()` on runs that produce RDF + HTML only, or the footer advertises a Markdown companion that was never written.
 
+### Answer-First Editorial Meshup (Competition-Grade, Claude Opus 5.5 — added 2026-12-03)
+
+Asset: `assets/templates/answer-first-editorial-meshup-claude_opus_5_5.html` (exemplar: Euclid *Dude, Who Moved My Moat?* × VOICE and LOAM, "how value capture via Systems of Action is made possible"). Build kit: `assets/templates/answer-first-editorial-meshup-claude_opus_5_5-kit/` (`build_ttl.py`, `compose.py`, `ed.css`, `ed2.css`, `codehl.py`, `build_md.py`, `build_all.sh`, run and acronym helpers; its `README.md` explains each file), with `comparison-variant/` for the side-by-side form (exemplar published: Neo4j Document Intelligence × VOICE). Published editions: https://linkeddata.uriburner.com/DAV/demos/daas/euclid-moats-systems-of-action-voice-loam-meshup-claude_opus_5_5-1.html and https://linkeddata.uriburner.com/DAV/demos/daas/neo4j-document-intelligence-vs-voice-meshup-claude_opus_5_5-1.html.
+
+Best for:
+
+- A meshup whose brief asks a **"how" question** of the source (how X makes Y possible): the page answers it in the first screen after the hero, then proves it.
+- A **comparison** of a vendor pipeline with VOICE (or another system) where the reader needs the stage-by-stage picture before the twelve-row matrix: use `comparison-variant/` (At a glance lanes in place of the answer equation).
+- Competition entries judged on visual communication: figures carry the argument, the page states its acts, and every claim reaches live proof in one click.
+
+Characteristics worth preserving:
+
+- **Answer first.** Hero is title, tagline, one thesis picture and count-up stats. Section 2 answers the brief: an equation of three needs (each naming its supplier as a linked tag and its live queries as chips, plus a "How it works" link to its mechanism) equalling the result, on a base strip; or, in the comparison variant, two lanes stage by stage. The abstract follows as **the short version**, with each key example linked to the fragment that shows it (`DECK_LINKS`, asserted against the abstract at build time; the same links in the Markdown synopsis).
+- **Figures over paragraphs.** Each section of the source is a card led by one headline figure taken from the source (`SECTION_STATS`, modeled as `schema:alternativeHeadline` and `schema:disambiguatingDescription`), with the full text in a disclosure. Where the source gives only directions, a directional lane chart says so in its caption instead of inventing values.
+- **Acts and orientation.** Eyebrows read Act I / Act II / Act III; a 3px progress bar names the current act. Section and card ids are kebab-case from the entity IRI, with copy-link anchors.
+- **Mechanism visuals with cards.** Containment (memory ⊃ agent ⊃ skills ⊃ tools, loosely coupled to databases, knowledge bases, filesystems and APIs, semantic layer labelled), an interactive SVG flywheel whose nodes highlight synced mechanism cards, and an evidence ledger (dated output → outcome → rule, with a growth chart marked at each review).
+- **Proof cards built for reading.** Full width, coloured code (shared `codehl.py`, Step 387) beside a three-row result table; long literals clamped to three lines with the full value in `title`; IRI tails (`account/1#this`) capped with an ellipsis, full IRI in `title` and `href`; shown, copied and run text identical.
+- **Full harness kept.** `generate_infographic.py` still provides navigation, HowTo, FAQ, glossary, KG Explorer and SPARQL Workbench (closed by default); `compose.py` only replaces the hero and reading sections. Validators: `validate-kg-compliance.sh` 23/23, `validate-harness-contract.py` PASS.
+
+Required adaptations before reuse:
+
+- Replace every data list in `build_ttl.py` from the new source and its evidence; never carry Euclid, Neo4j, VOICE or LOAM prose, figures or IRIs into another topic. Headline figures must be quoted from the source.
+- Rebuild `DECK_LINKS` against the new abstract and keep the build-time assertion.
+- Set the absolute paths, `STEM`, `SRC` and the generator arguments in `build_all.sh`; place `codehl.py` at `_build/_shared/` or change its import line in `compose.py`.
+- Keep the VOICE/LOAM wording rules (preferences Steps 390 and 391) and the objectivity rules for comparisons (no verdict wording; neutral relations).
+- Rerun the gates listed in the kit README, including the browser checks at 375 px light and 1280 px dark.
+
+When to choose it: the brief asks how something is made possible, or the piece is a stage-by-stage comparison of a vendor pipeline with VOICE. For other content, follow the Selection Rule at the top of this file; if another template also fits and the user has not chosen, ask a closed question naming both.
+
 ## Validation
 
 Run:
