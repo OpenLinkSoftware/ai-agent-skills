@@ -99,6 +99,9 @@ Verified on 2026-12-03:
 | Wrong curve in a profile and wrong coordinate in metadata rejected | Pass | Pass |
 | TLS 1.2 and TLS 1.3 client authentication with the issued EC key | Pass | Pass |
 | Local JWK-aware verifier fetches SAN profile, binds key; altered binding rejected | Pass | Pass |
+| Live ODS QA with URIBurner-hosted generated profiles and TLS 1.2 | Pass | Pass |
+| Returned WebID/SAN and displayed certificate SHA-1 digest match the presented credential | Pass | Pass |
+| Live ODS QA rejects a fresh credential whose public SAN profile advertises another key, with no matching certificate binding | Pass | Pass |
 
 The local TLS test uses a deliberately JWK-aware test verifier. It demonstrates
 TLS possession and dereferenced profile binding, not acceptance by a deployed
@@ -109,3 +112,54 @@ key-representation agreement. Do not label local validation as a remote pass.
 Thunderbird, Mail and Outlook EC imports, trusted signing, real delivery, and
 received signatures have not been tested by this suite. These are separate
 mail workflows, with explicit authorization, using the smime-email skill.
+
+## Live ODS QA verification
+
+On 2026-12-03, disposable P-256 and P-384 identities, plus an RSA control,
+were published in a separate public URIBurner test collection. All 20 public
+files per positive identity were anonymously downloaded and compared byte for
+byte with the validated generated output. Private personal and CA bundles
+remained local. No existing identity or trust store was changed.
+
+Each positive credential completed the live ODS QA flow at
+`https://ods-qa.openlinksw.com:5443/webid/?go=Verify&expiration=true` over TLS 1.2.
+The verifier returned the exact expected SAN WebID and its matching certificate
+SHA-1 digest. HTTPS server-certificate verification was enabled. The RSA control
+also passed. Separate fresh negative credentials for both EC curves had public
+SAN profiles advertising another key, without a matching certificate binding.
+ODS QA rejected both with `error=notVerified`, while returning the correct
+fingerprint of each presented negative credential. This establishes acceptance of these complete generated profiles
+by that ODS QA deployment; the response does not identify whether it used JWK,
+SPKI or another certificate-binding representation in the profile. It does not
+establish acceptance by every WebID-TLS implementation.
+
+To repeat with an explicitly authorized public destination:
+
+1. Generate fresh disposable credentials with the actual public SAN WebID,
+   explicit test duration, algorithm and CA mode. Keep bundles and passwords
+   outside the publication tree.
+2. Publish only public profiles, public certificates and required assets. Verify
+   anonymous access, exact response bytes and the generated profile key binding.
+   A successful authenticated upload alone is insufficient.
+3. Call the ODS QA entry point with the selected PKCS#12 client credential,
+   expiry checking and normal HTTPS verification. Follow its actual HTTPS
+   redirects; the verifier URL without its callback can show documentation
+   instead of performing verification. Use TLS 1.2 for this tested flow.
+4. Parse the final callback URL. Require HTTP success, no error parameter, the
+   exact expected `webid` and `san`, and the displayed `sha1` matching the
+   presented certificate. Record transport failure, rejection and success
+   separately. Never equate an HTTP 200 with identity verification.
+5. Keep raw responses and runtime identities outside the public skill package.
+   Publish only a generic result and verification procedure. Recheck public
+   profile access before attributing a later failure to an algorithm.
+
+For a negative check, use a separate fresh disposable credential whose public
+SAN profile contains another key and no matching certificate/fingerprint binding.
+Require rejection (`error=notVerified` in this deployment) and correlate the
+returned digest with the presented negative credential. Do not modify a deployed
+user identity or call a malformed positive profile a successful verification.
+
+These live tests exercised the HTML SAN profiles. Public-file byte verification
+does not establish successful host-side RDF graph ingestion or content
+negotiation for every companion representation. Investigate hosting/loader errors
+separately; do not attribute them to the credential algorithm.

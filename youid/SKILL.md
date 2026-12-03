@@ -36,6 +36,7 @@ What this means in practice:
 - Elicit the credential algorithm: RSA-2048, ECDSA P-256, ECDSA P-384, or the existing specialist Ed25519 option. A new companion CA uses a separate key of the selected algorithm/curve. Elicit duration, CA workflow, and profile style before generating user credentials; reuse choices explicitly supplied for this generation.
 - Use `generate_certificate.sh --key-type ecdsa-p256|ecdsa-p384` or `generate_identity.sh -K ecdsa-p256|ecdsa-p384`. EC issuance is available in self-signed, directly self-signed, and local-CA modes. ACME rejects non-RSA requests rather than silently substituting RSA.
 - Profiles publish public JWK and SPKI PEM, retain RSA modulus/exponent only for RSA, bind the actual certificate SAN WebID, and validate all Turtle, JSON-LD, RDFa and embedded representations. Cards display the actual leaf-key and issuer-signature algorithms.
+- Live ODS QA accepted disposable P-256 and P-384 credentials with complete URIBurner-hosted profiles on 2026-12-03; returned SAN WebIDs and certificate fingerprints matched.
 - Read [ECDSA interoperability](references/ecdsa-interoperability.md) for tested boundaries. S/MIME signing, TLS client authentication, local WebID key binding, and acceptance by a deployed WebID-TLS verifier are separate checks. ECDSA signing does not imply email-encryption capability.
 
 **2026-12-02 Updates (v1.4.0):**
