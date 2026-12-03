@@ -14,11 +14,12 @@
     sec: https://w3id.org/security#"
   >
 
+  <div about="%{webid}"><div rel="cert:key" resource="%{rdfa_pubkey_url}#PublicKey"></div></div>
+
   <div typeof="rdfs:Resource" about="%{rdfa_prof_url}#identity">
     <div rel="cert:key">
-      <div typeof="cert:RSAPublicKey" about="%{rdfa_pubkey_url}#PublicKey">
-        <div property="cert:exponent" datatype="xsd:int" content="%{exponent}"></div>
-        <div property="cert:modulus" datatype="xsd:hexBinary" content="%{modulus}"></div>
+      <div typeof="%{public_key_type}" about="%{rdfa_pubkey_url}#PublicKey">
+%{key_properties_rdfa}
 
         <div rel="owl:sameAs" resource="%{fingerprint_ni}"></div>
         <div rel="owl:sameAs" resource="%{fingerprint_di}"></div>
@@ -29,7 +30,7 @@
 
   <div typeof="rdfs:Resource" about="%{card_ident_url}">
     <div rel="cert:key">
-      <div typeof="cert:RSAPublicKey" about="%{rdfa_pubkey_url}#PublicKey">
+      <div typeof="%{public_key_type}" about="%{rdfa_pubkey_url}#PublicKey">
       </div>
     </div>
   </div>

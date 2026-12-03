@@ -1,15 +1,14 @@
 <div>
   <div itemtype="http://www.w3.org/2000/01/rdf-schema#Resource" itemid="%{prof_url}#identity" itemscope>
-    <div itemprop="http://www.w3.org/ns/auth/cert#key" itemtype="http://www.w3.org/ns/auth/cert#RSAPublicKey" itemid="%{pubkey_url}#PublicKey" itemscope>
-      <meta itemprop="exponent" content="%{exponent}" />
-      <meta itemprop="modulus" content="%{modulus}" />
+    <div itemprop="http://www.w3.org/ns/auth/cert#key" itemtype="%{public_key_type_iri}" itemid="%{pubkey_url}#PublicKey" itemscope>
+%{key_properties_microdata}
       <link itemprop="http://schema.org/sameAs" href="%{fingerprint_ni}" />
       <link itemprop="http://schema.org/sameAs" href="%{fingerprint_di}" />
     </div>
   </div>
 
   <div itemtype="http://www.w3.org/2000/01/rdf-schema#Resource" itemid="%{card_ident_url}" itemscope>
-    <div itemprop="http://www.w3.org/ns/auth/cert#key" itemtype="http://www.w3.org/ns/auth/cert#RSAPublicKey" itemid="%{pubkey_url}#PublicKey" itemscope>
+    <div itemprop="http://www.w3.org/ns/auth/cert#key" itemtype="%{public_key_type_iri}" itemid="%{pubkey_url}#PublicKey" itemscope>
     </div>
   </div>
 

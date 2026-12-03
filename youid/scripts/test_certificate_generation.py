@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, quote
 from datetime import datetime, timedelta, timezone
@@ -177,6 +178,8 @@ class Certificates(unittest.TestCase):
                 calls.append(form['cip'][0])
                 csr = x509.load_pem_x509_csr(form['csr'][0].encode())
                 self.server.test_case.assertTrue(csr.is_signature_valid)
+                # Issuance happens after the request starts, sometimes in the next second.
+                time.sleep(1.1)
                 now = datetime.now(timezone.utc)
                 builder = (x509.CertificateBuilder().subject_name(csr.subject).issuer_name(ca.subject)
                            .public_key(ca.public_key() if self.path == '/wrong-key' else csr.public_key())
@@ -197,12 +200,13 @@ class Certificates(unittest.TestCase):
         thread.start()
         try:
             url = 'http://127.0.0.1:'+str(server.server_port)
-            out = self.generate('service', 'alice@example.invalid', '--mode', 'local-ca', '--ca-url', url+'/sign')
-            cert = x509.load_pem_x509_certificate((out/'cert.pem').read_bytes())
-            cert.verify_directly_issued_by(ca)
+            for kind in ['rsa', 'ecdsa-p256', 'ecdsa-p384']:
+                out = self.generate('service-'+kind, 'alice@example.invalid', '--key-type', kind, '--mode', 'local-ca', '--ca-url', url+'/sign')
+                cert = x509.load_pem_x509_certificate((out/'cert.pem').read_bytes())
+                cert.verify_directly_issued_by(ca)
             bad = self.generate('wrong-key', 'alice@example.invalid', '--mode', 'local-ca', '--ca-url', url+'/wrong-key', ok=False)
             self.assertFalse((bad/'cert.p12').exists())
-            self.assertEqual(calls, ['sha256', 'sha256'])
+            self.assertEqual(calls, ['sha256']*4)
         finally:
             server.shutdown()
             server.server_close()

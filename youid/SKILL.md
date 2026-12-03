@@ -14,7 +14,7 @@ description: >
 
 # YouID Skill — Web-Scale Verifiable Digital Identity
 
-Version: 1.4.0
+Version: 1.5.0
 
 ## Operating Modality — Read This First
 
@@ -31,6 +31,13 @@ What this means in practice:
 - **First-pass quality** — the goal is zero aesthetic corrections from the user. Deliver an identity card that a principal would be proud to share as their web presence.
 
 ---
+
+**2026-12-03 Updates (v1.5.0):**
+- Elicit the credential algorithm: RSA-2048, ECDSA P-256, ECDSA P-384, or the existing specialist Ed25519 option. A new companion CA uses a separate key of the selected algorithm/curve. Elicit duration, CA workflow, and profile style before generating user credentials; reuse choices explicitly supplied for this generation.
+- Use `generate_certificate.sh --key-type ecdsa-p256|ecdsa-p384` or `generate_identity.sh -K ecdsa-p256|ecdsa-p384`. EC issuance is available in self-signed, directly self-signed, and local-CA modes. ACME rejects non-RSA requests rather than silently substituting RSA.
+- Profiles publish public JWK and SPKI PEM, retain RSA modulus/exponent only for RSA, bind the actual certificate SAN WebID, and validate all Turtle, JSON-LD, RDFa and embedded representations. Cards display the actual leaf-key and issuer-signature algorithms.
+- Live ODS QA accepted disposable P-256 and P-384 credentials with complete URIBurner-hosted profiles on 2026-12-03; returned SAN WebIDs and certificate fingerprints matched.
+- Read [ECDSA interoperability](references/ecdsa-interoperability.md) for tested boundaries. S/MIME signing, TLS client authentication, local WebID key binding, and acceptance by a deployed WebID-TLS verifier are separate checks. ECDSA signing does not imply email-encryption capability.
 
 **2026-12-02 Updates (v1.4.0):**
 - Separated S/MIME mail operations into the companion `smime-email` skill; YouID retains credential and WebID ownership, with explicit handoff and compatibility reference paths.
@@ -49,7 +56,7 @@ What this means in practice:
 
 **2026-10-09 Updates (v1.2.0):**
 - Added T9 and `scripts/http_signature.py`: RFC 9421 HTTP Message Signatures with the .p12 key — `webid` profile (keyid = key IRI in the WebID profile) and `web-bot-auth` profile (Cloudflare: Ed25519, JWK-thumbprint keyid, signed `/.well-known/http-message-signatures-directory`)
-- Added `generate_certificate.sh --key-type ed25519` (self-signed only); `cert_data.json` gains `key_type`, and `modulus`/`exponent` are empty for Ed25519. The default profile templates and `generate_identity.sh` verification remain RSA-only.
+- Added `generate_certificate.sh --key-type ed25519` (self-signed only); `cert_data.json` gains `key_type`, and `modulus`/`exponent` are empty for Ed25519. As of v1.5.0, profile templates and validation also handle ECDSA and Ed25519 public keys; Ed25519 mail-client support remains unverified.
 
 **2026-09-28 Updates (v1.2.0) — did:nostr support:**
 - New **T8** (`scripts/generate_nostr_identity.sh`): mints a did:nostr identity via [create-agent](https://github.com/melvincarvalho/create-agent), writes the DID side of a WebID link, and supports optional relay services, macOS Keychain custody, an encrypted secp256k1 `.p12` backup, and a `.well-known` HTTP-resolution copy
@@ -126,7 +133,7 @@ compatibility links to the maintained smime-email references.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| RSA key size | 2048 | RSA key pair size in bits |
+| Key algorithm | Required user selection | RSA-2048, ECDSA P-256, ECDSA P-384; specialist Ed25519 |
 | Certificate validity | Required user selection | Elicit duration and units; use `--validity-days N` / `-V N`, or `--validity-months N` / `-L N` |
 | Digest algorithm | sha256 | Hash for certificate fingerprint |
 | Template engine | `scripts/template_fill.py` | Python script for %{key}/!{key}/!!{key} substitution |
@@ -172,7 +179,7 @@ Before delivering any output to the user, the following MUST pass:
 - X.509 certificate has proper WebID SAN
 - `owl:sameAs` has no self-references
 - All artifact files exist in the output directory
-- **Basic WebID Test (Public Key Consistency Gate):** RSA public key (modulus + exponent) from `cert.p12` matches `index.html`, `profile.ttl`, and `profile.jsonld` — automated in Step 5 of `generate_identity.sh`, blocks generation on failure
+- **Basic WebID Test (Public Key Consistency Gate):** Public key from the validated `cert.p12`/`cert.pem` pair matches every public representation using public JWK/SPKI and, for RSA, modulus/exponent — automated in Step 5 of `generate_identity.sh`, blocks generation on failure
 - **Delegation & Cert:Key Consistency Gate:** If any output file contains `oplcert:hasIdentityDelegate` or `oplcert:onBehalfOf` triples, they MUST match identically across `profile.ttl`, `profile.jsonld`, `profile_rdfa.html`, and `index.html` (all 4 representations: POSH, embedded JSON-LD, embedded Turtle, hidden RDFa) — automated in Step 6 of `generate_identity.sh`, blocks generation on failure. **As of 2026-09-13, the gate also requires every delegate named in `hasIdentityDelegate` to have its own `cert:key` (RSA modulus+exponent) republished under the delegator's documents, consistently across all four representations, with matching modulus values wherever inlined.** This closes a real gap found live: the relation triples alone were correctly generated and consistent, but the delegate's actual public key — which is what a standard WebID-TLS verifier checks, not the relation vocabulary — was present in only one of the four files, silently defeating delegation for any resource-access check that relies on the standard key-lookup mechanism. See `agent-rdf-memory/howto/webid-tls-on-behalf-of-delegation-no-effect-incident-report...` and `preferences.ttl` for the live-verified finding this gate now prevents from recurring.
 
 ## Execution Routing
@@ -196,7 +203,7 @@ Before delivering any output to the user, the following MUST pass:
 
 ### T1 — Generate WebID Profile
 
-Read [credential-generation.md](references/credential-generation.md) before generation. Its mode selection, private-CA handling, and certificate validation gates apply to T1–T3. Python `cryptography` is required for local credential modes. Use `YOUID_P12_PASSWORD` or `--password-file`; never print passwords.
+Read [credential-generation.md](references/credential-generation.md) before generation. Its mode selection, private-CA handling, and certificate validation gates apply to T1–T3. Python `cryptography` is required for local credential modes. Full profile generation and validation also require `rdflib`, `beautifulsoup4`, and `pyRdfa3`. Use `YOUID_P12_PASSWORD` or `--password-file`; never print passwords.
 
 1. **Collect parameters** from the user:
    - WebID URI (required — e.g., `https://example.org/people/janedoe#me`)
@@ -211,6 +218,7 @@ Read [credential-generation.md](references/credential-generation.md) before gene
    - Default storage URL (optional, PIM)
   - Social relation links (optional, list of platform URLs)
   - Bio summary (optional, free-text, for dark template bio section; set as `subj_summary` in extra data JSON)
+  - **Key algorithm (required user choice):** ask “Which credential algorithm: RSA-2048 (widest legacy WebID-TLS compatibility), ECDSA P-256, or ECDSA P-384? The companion CA will have its own key using the selected algorithm and curve. Ed25519 is available for specialist workflows; mail-client support is unverified.” Do not treat the CLI's backward-compatible RSA default as an elicited answer. Warn that a remote verifier may support RSA only before deploying EC credentials.
   - Certificate duration and units (required; ask the user, never assume 12 months or the app's 60 days)
   - **Nostr identity to link** (optional): a `did:nostr:…`, `npub1…`, or 64-hex key (mint one first with T8 if needed). If given, you MUST ask **"Whose identity is this?"**: *"(1) Mine — the same agent as this WebID (`owl:sameAs`), or (2) a separate agent acting on my behalf (`oplcert:hasIdentityDelegate`)?"* Pass it as `-N <id> -R same|agent`. Never assume `same`; see `references/did-nostr.md`
   - **Certificate type** (optional, default `self-signed`):
@@ -617,7 +625,7 @@ Before delivering any generated identity to the user:
 - [ ] **Platform icons exist**: every `src="p_{key}_32.png"` in `.social-grid` has a corresponding file in the output directory
 - [ ] **Platform icons use proper logos**: no icon uses `p_none.png` unless a platform-specific icon was not discoverable after searching the platform's brand page
 - [ ] **No external framework**: no `bootstrap`, `jquery`, or other framework imports in the HTML body
-- [x] **Basic WebID Test PASS** — **AUTO-GATED** in Step 5 of `generate_identity.sh`. The orchestrator extracts modulus + exponent from `cert.p12` and cross-references `profile.ttl`, `profile.jsonld`, and `index.html` (RDFa) using `rdflib` and `HTMLParser`. Generation is blocked with exit code 1 on any mismatch. Manual check no longer required.
+- [x] **Basic WebID Test PASS** — **AUTO-GATED** in Step 5 of `generate_identity.sh`. The orchestrator first validates the PKCS#12/certificate pair, then uses `validate_profiles.py` to check JWK, SPKI, SAN binding, and algorithm-specific parameters in standalone and embedded Turtle, JSON-LD and RDFa. RSA additionally retains typed modulus/exponent checks. Generation is blocked with exit code 1 on any mismatch. Manual check no longer required.
 - [x] **Delegation & Cert:Key Consistency Test PASS** — **AUTO-GATED** in Step 6 of `generate_identity.sh`. If any file contains `oplcert:hasIdentityDelegate` or `oplcert:onBehalfOf`, the gate verifies identical triples across `profile.ttl`, `profile.jsonld`, `profile_rdfa.html`, and `index.html` (embedded JSON-LD + RDFa rel/property attrs), AND that every named delegate has its own `cert:key` (modulus+exponent) republished consistently across the same four files, with matching modulus values wherever inlined. Skips cleanly if no delegation triples are present. Blocks generation on failure.
 - [x] **did:nostr Link Consistency Test PASS** — **AUTO-GATED** in Step 7 of `generate_identity.sh` when `-N` is given (`scripts/nostr_link_gate.py`). It checks, across `profile.ttl`, `profile.jsonld`, `profile_rdfa.html`, and `index.html` (embedded JSON-LD + Turtle, plus the RDFa layer on its own), that:
   - the DID is an on-curve key

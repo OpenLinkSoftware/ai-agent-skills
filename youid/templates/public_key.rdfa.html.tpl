@@ -9,6 +9,7 @@
 
 <div xmlns="http://www.w3.org/1999/xhtml"
   prefix="
+    sec: https://w3id.org/security#
     owl: http://www.w3.org/2002/07/owl#
     cert: http://www.w3.org/ns/auth/cert#
     rdf: http://www.w3.org/1999/02/22-rdf-syntax-ns#
@@ -18,9 +19,8 @@
   >
   <div typeof="oplcert:Certificate" about="%{rdfa_cert_url}#cert">
     <div rel="oplcert:hasPublicKey">
-      <div typeof="cert:RSAPublicKey" about="%{rdfa_pubkey_url}#PublicKey">
-        <div property="cert:modulus" datatype="xsd:hexBinary" content="%{modulus}"></div>
-        <div property="cert:exponent" datatype="xsd:int" content="%{exponent}"></div>
+      <div typeof="%{public_key_type}" about="%{rdfa_pubkey_url}#PublicKey">
+%{key_properties_rdfa}
         <div rel="owl:sameAs" resource="%{fingerprint_ni}"></div>
         <div rel="owl:sameAs" resource="%{fingerprint_di}"></div>
       </div>

@@ -32,6 +32,7 @@
 #   -V <days>           Required selected duration in days (or use -L)
 #   -L <months>         Required selected duration in calendar months (or use -V)
 #   -f <data_json>      Path to additional JSON data (for social relations, OPAL settings, etc.)
+#   -K <key_type>       rsa, ecdsa-p256, ecdsa-p384, ed25519 (elicit before generation)
 #   -M <cert_type>      Certificate type: self-signed, direct-self-signed, local-ca, letsencrypt, zerossl (default: self-signed)
 #   -D <domain>         ACME domain (for letsencrypt/zerossl; default: extracted from WebID)
 #   -A <ca_p12>        Existing local CA bundle (local-ca mode)
@@ -68,9 +69,11 @@ ZEROSSL_API_KEY=""
 CA_P12=""
 CA_PASSWORD_FILE=""
 CA_URL=""
+KEY_TYPE="rsa"
 
-while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:A:F:U:L:h" opt; do
+while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:A:F:U:L:K:h" opt; do
     case $opt in
+        K) KEY_TYPE="$OPTARG" ;;
         n) NAME="$OPTARG" ;;
         w) WEBID="$OPTARG" ;;
         t) TITLE="$OPTARG" ;;
@@ -95,7 +98,7 @@ while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:A:F:U:L:h" opt; do
         A) CA_P12="$OPTARG" ;;
         F) CA_PASSWORD_FILE="$OPTARG" ;;
         U) CA_URL="$OPTARG" ;;
-        h) echo "Usage: $0 -n <name> -w <webid> [-t title] [-e email] [-o org] [-c country] [-s state] [-p password] [-b base_url] [-d out_dir] [-P photo_url] [-u pdp_url] [-S pim_storage] [-T style] [-V validity_days] [-f extra.json] [-C chat_config] [-M cert_type] [-D acme_domain] [-Z zerossl_api_key]"
+        h) echo "Usage: $0 -n <name> -w <webid> [-t title] [-e email] [-o org] [-c country] [-s state] [-p password] [-b base_url] [-d out_dir] [-P photo_url] [-u pdp_url] [-S pim_storage] [-T style] [-K rsa|ecdsa-p256|ecdsa-p384|ed25519] [-V validity_days] [-f extra.json] [-C chat_config] [-M cert_type] [-D acme_domain] [-Z zerossl_api_key]"
            exit 0 ;;
         *) echo "Unknown option -$opt"; exit 1 ;;
     esac
@@ -124,13 +127,18 @@ fi
 if [ -z "$VALIDITY_DAYS" ]; then
     echo "Error: elicit duration, then supply -V days or -L calendar_months" >&2; exit 1
 fi
+# Fail before creating credentials if profile-validation dependencies are missing.
+python3 -c 'import cryptography, rdflib, bs4, pyRdfa' || {
+    echo "Error: install cryptography, rdflib, beautifulsoup4 and pyRdfa3 for this Python interpreter" >&2
+    exit 1
+}
 mkdir -p "$OUT_DIR"
 
 # Step 1: Generate certificate
 echo "=== Step 1: Generating X.509 Certificate (type: ${CERT_TYPE}) ==="
 CERT_ARGS=(--mode "$CERT_TYPE" --common-name "$NAME" --webid "$WEBID"
     --email "$EMAIL" --org "$ORG" --country "$COUNTRY" --state "$STATE"
-    --output-dir "$OUT_DIR" --validity-days "$VALIDITY_DAYS")
+    --output-dir "$OUT_DIR" --validity-days "$VALIDITY_DAYS" --key-type "$KEY_TYPE")
 if [ -n "$CA_P12" ]; then CERT_ARGS+=(--ca-p12 "$CA_P12"); fi
 if [ -n "$CA_PASSWORD_FILE" ]; then CERT_ARGS+=(--ca-password-file "$CA_PASSWORD_FILE"); fi
 if [ -n "$CA_URL" ]; then CERT_ARGS+=(--ca-url "$CA_URL"); fi
@@ -213,9 +221,12 @@ print(f'Template data written to {len(data)} variables')
 # Supply optional display defaults required by the bundled templates.
 python3 - "$TEMPLATE_DATA" "$YOUID_DIR" <<'PYDEFAULTS'
 import base64, json, sys
+sys.path.insert(0, str(__import__("pathlib").Path(sys.argv[2]) / "scripts"))
+from public_key import template_fields
 from pathlib import Path
 path = Path(sys.argv[1])
 data = json.loads(path.read_text())
+data.update(template_fields(data))
 data.setdefault('subj_title', '')
 data.setdefault('ian', '')
 data.setdefault('pdp_url', '')
@@ -355,97 +366,12 @@ fi
 echo "=== Step 5: Basic WebID Test (Public Key Consistency Gate) ==="
 GATE_FAILED=0
 
-# Extract from cert.p12
-MOD=$(openssl pkcs12 -in "$OUT_DIR/cert.p12" -passin pass:"$PASSWORD" -nokeys -clcerts 2>/dev/null \
-    | openssl x509 -noout -modulus | sed 's/Modulus=//')
-EXP=$(openssl pkcs12 -in "$OUT_DIR/cert.p12" -passin pass:"$PASSWORD" -nokeys -clcerts 2>/dev/null \
-    | openssl x509 -noout -text | awk '/Exponent:/ {print $2}')
-
-if [ -z "$MOD" ] || [ -z "$EXP" ]; then
-    echo "  ✗ FAILED: Could not extract public key from cert.p12"
-    GATE_FAILED=1
-fi
-
-mod_lc=$(echo "$MOD" | tr 'A-Z' 'a-z')
-exp_lc=$(echo "$EXP" | tr 'A-Z' 'a-z')
-
-# Define a small Python script for value extraction that won't pollute the output
-read -r -d '' PY_GATE << 'PYEOF' || true
-import json, sys, re, os
-
-out_dir = os.environ.get('OUT_DIR', '')
-mod_ref = os.environ.get('MOD_REF', '')
-exp_ref = os.environ.get('EXP_REF', '')
-mod_lc = mod_ref.lower()
-exp_lc = exp_ref.lower()
-fail = 0
-
-def check(label, actual_mod, actual_exp):
-    global fail
-    mod_ok = actual_mod.lower().strip() == mod_lc.strip()
-    exp_ok = actual_exp.strip() == exp_lc.strip()
-    print(f"  {'✓' if mod_ok else '✗'} {label} modulus")
-    print(f"  {'✓' if exp_ok else '✗'} {label} exponent")
-    if not mod_ok or not exp_ok:
-        fail = 1
-
-# profile.ttl
-import rdflib
-g = rdflib.Graph()
-g.parse(os.path.join(out_dir, 'profile.ttl'), format='turtle')
-ttl_mod = ''
-ttl_exp = ''
-for s, p, o in g.triples((None, rdflib.URIRef('http://www.w3.org/ns/auth/cert#modulus'), None)):
-    ttl_mod = str(o)
-    break
-for s, p, o in g.triples((None, rdflib.URIRef('http://www.w3.org/ns/auth/cert#exponent'), None)):
-    ttl_exp = str(o)
-    break
-check('profile.ttl', ttl_mod, ttl_exp)
-
-# profile.jsonld
-with open(os.path.join(out_dir, 'profile.jsonld')) as f:
-    jld = json.load(f)
-jld_mod = ''
-jld_exp = ''
-for item in jld.get('@graph', []):
-    if 'cert:modulus' in item:
-        jld_mod = item['cert:modulus']['@value']
-    if 'cert:exponent' in item:
-        jld_exp = item['cert:exponent']['@value']
-check('profile.jsonld', jld_mod, jld_exp)
-
-# index.html (RDFa property)
-from html.parser import HTMLParser
-class ModParser(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.mod = ''
-        self.in_mod = False
-    def handle_starttag(self, tag, attrs):
-        d = dict(attrs)
-        if d.get('property') == 'cert:modulus':
-            self.in_mod = True
-    def handle_data(self, data):
-        if self.in_mod and data.strip():
-            self.mod = data.strip()
-            self.in_mod = False
-p = ModParser()
-with open(os.path.join(out_dir, 'index.html')) as f:
-    p.feed(f.read())
-check('index.html (RDFa)', p.mod, '65537')
-
-sys.exit(fail)
-PYEOF
-
-export OUT_DIR MOD_REF="$MOD" EXP_REF="$EXP"
-if python3 -c "$PY_GATE"; then
+if YOUID_P12_PASSWORD="$PASSWORD" python3 "$SCRIPT_DIR/validate_profiles.py" "$OUT_DIR"; then
     echo "  Basic WebID Test: PASS"
 else
     echo "  Basic WebID Test: FAIL — Public key mismatch detected!"
     GATE_FAILED=1
 fi
-unset MOD_REF EXP_REF
 
 # Step 6: WebID Delegation & Cert:Key Consistency Gate
 echo "=== Step 6: WebID Delegation & Cert:Key Consistency Gate ==="

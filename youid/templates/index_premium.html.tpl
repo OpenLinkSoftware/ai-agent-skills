@@ -2,6 +2,8 @@
 <html lang="en" prefix="
   foaf: http://xmlns.com/foaf/0.1/
   schema: http://schema.org/
+  sec: https://w3id.org/security#
+  rdf: http://www.w3.org/1999/02/22-rdf-syntax-ns#
   cert: http://www.w3.org/ns/auth/cert#
   oplcert: http://www.openlinksw.com/schemas/cert#
   xhv: http://www.w3.org/1999/xhtml/vocab#
@@ -25,7 +27,7 @@
 <link rel="related" href="%{jsonld_prof_url}" title="Profile (JSON-LD)" type="application/ld+json" />
 <link rel="related" href="%{pubkey_url}" title="Public Key (Turtle)" type="text/turtle" />
 <link rel="http://xmlns.com/foaf/0.1/primaryTopic" href="%{card_ident_url}" title="This Document's Primary Topic" />
-<link rel="http://www.w3.org/ns/auth/cert#key" href="%{pubkey_url}#PublicKey" title="RSA Public Key" />
+<link rel="http://www.w3.org/ns/auth/cert#key" href="%{pubkey_url}#PublicKey" title="%{key_label} Public Key" />
 %{rel_header_html}
 !!{em_indie_idp}
 <link rel="indieauth-metadata" href="%{em_indie_idp}/indieauth/indieauth_metadata">
@@ -544,7 +546,7 @@
       </div>
       <div class="badge-bar">
         <span class="badge badge-active">&#10003; Active</span>
-        <span class="badge badge-webid">&#10003; Verified WebID</span>
+        <span class="badge badge-webid">&#10003; WebID Profile</span>
       </div>
     </div>
     <div class="qr-container cardQr">
@@ -576,7 +578,7 @@
       X.509 Certificate
       <span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
         <span class="tag tag-valid">&#10003; Active</span>
-        <span class="tag tag-valid">RSA 2048</span>
+        <span class="tag tag-valid">%{key_label}</span>
       </span>
     </div>
     <details class="card-body">
@@ -600,7 +602,7 @@
           </div>
           <div class="detail-item">
             <span class="detail-label">Signature Algorithm</span>
-            <span class="detail-value mono">sha256WithRSAEncryption</span>
+            <span class="detail-value mono">%{signature_algorithm}</span>
           </div>
           <div class="detail-item">
             <span class="detail-label">Issued</span>
@@ -617,28 +619,17 @@
         </div>
 
         <!-- ═══ NESTED: PUBLIC KEY ACCORDION ═══ -->
-        <details class="nested-details" typeof="cert:RSAPublicKey" resource="%{pubkey_url}#PublicKey">
+        <details class="nested-details" typeof="%{public_key_type}" resource="%{pubkey_url}#PublicKey">
           <summary>
             <span style="display:flex;align-items:center;gap:8px">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px;flex-shrink:0" stroke-linecap="round" stroke-linejoin="round"><path d="M15 7a4 4 0 11-8 0 4 4 0 018 0z"/><path d="M21 17a2 2 0 01-2 2H5a2 2 0 01-2-2v-2a2 2 0 012-2h14a2 2 0 012 2v2z"/></svg>
-              RSA Public Key &#8212; <strong>%{exponent}</strong> &#183; 2048 bit
+              %{key_label} Public Key
             </span>
-            <span class="summary-preview">modulus + fingerprints</span>
+            <span class="summary-preview">public key + fingerprints</span>
           </summary>
           <div class="nested-content">
             <div class="detail-grid" style="margin-top:12px">
-              <div class="detail-item">
-                <span class="detail-label">Exponent</span>
-                <span class="detail-value mono" property="cert:exponent" datatype="xsd:int">%{exponent}</span>
-              </div>
-              <div class="detail-item">
-                <span class="detail-label">Key Size</span>
-                <span class="detail-value mono">2048 bits</span>
-              </div>
-              <div class="detail-item span-2">
-                <span class="detail-label">Modulus</span>
-                <span class="detail-value mono" property="cert:modulus" datatype="xsd:hexBinary" style="font-size:0.65rem;line-height:1.6">%{modulus}</span>
-              </div>
+%{key_display_html}
             </div>
 
             <div style="margin-top:16px">
