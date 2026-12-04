@@ -4066,3 +4066,16 @@ Companion: howto/jev-judgment-modality.ttl. Lab reference: Bodila51/grok-bot-jev
     schema:text "Offer Turtle (default), LD-Vault, YAML-LD, JSON-LD, and a free-text notation choice; honor and record the selection, with Turtle as the fallback when none is recorded."@en ;
     onto:hasTrigger onto:triggerPreferencesUpdate, onto:triggerArtifactGeneration ;
     rdfs:seeAlso <howto/rdf-serialization-default-clarification.ttl> .
+
+# ── Step 393: the Answer-First Editorial Meshup is registered in rdf-infographic-skill's template collection (per Step 208) ──
+:howto-skill-workflows schema:step :step-answerFirstEditorialMeshupTemplate .
+:step-answerFirstEditorialMeshupTemplate a schema:HowToStep ;
+    schema:position "393"^^xsd:integer ;
+    schema:name "For competition-grade meshups that answer a 'how' question or compare pipelines stage by stage, start from the Answer-First Editorial Meshup template and its build kit"@en ;
+    schema:text "Kingsley, 2026-12-03: 'Yes, register it', after the Euclid competition entry was redesigned answer-first. Exemplar, build kit and comparison variant are in rdf-infographic-skill/assets/templates; template-options.md says when to pick it over the Interactive Visual Storytelling template."@en ;
+    onto:hasTrigger onto:triggerPreferencesUpdate, onto:triggerArtifactGeneration ;
+    rdfs:seeAlso <howto/answer-first-editorial-meshup-template.ttl#step-when>,
+        <howto/answer-first-editorial-meshup-template.ttl#step-adapt>,
+        <howto/answer-first-editorial-meshup-template.ttl>,
+        <../rdf-infographic-skill/references/template-options.md>,
+        :step-registerNewInfographicTemplate .
