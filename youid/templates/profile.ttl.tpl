@@ -25,7 +25,7 @@
          oplcert:notBefore "%{date_before}"^^xsd:dateTime ; 
          oplcert:notAfter "%{date_after}"^^xsd:dateTime ; 
          oplcert:serial "%{serial}" ; 
-         oplcert:SAN <%{prof_url}#identity> ;
+         oplcert:SAN <%{webid}> ;
 !{ca_cert_url}         oplcert:IAN <%{ca_cert_url}> ;
          oplcert:hasPublicKey <%{pubkey_url}#PublicKey> ;
          oplcert:fingerprint "%{fingerprint_hex}" ; 
@@ -52,7 +52,7 @@
     <http://schema.org/name>          "%{subj_name}" ;
     <http://schema.org/author>         <%{prof_url}#identity> ;
     <http://schema.org/mainEntity>     <%{prof_url}#identity> ;
-    oplcert:SAN           <%{prof_url}#identity> ;
+    oplcert:SAN           <%{webid}> ;
     oplcert:hasPublicKey  <%{pubkey_url}#PublicKey> ;
     cert:key  <%{pubkey_url}#PublicKey> .
 
@@ -108,7 +108,7 @@
 a foaf:profileDocument , oplcert:Certificate ;
   rdfs:label           "Profile Document Subject: %{subj_name}" ;
   foaf:primaryTopic     <%{prof_url}#identity> ;
-  oplcert:SAN           <%{prof_url}#identity> ;
+  oplcert:SAN           <%{webid}> ;
   oplcert:hasPublicKey  <%{pubkey_url}#PublicKey> ;
   cert:key  <%{pubkey_url}#PublicKey> .
 

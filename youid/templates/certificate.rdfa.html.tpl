@@ -22,7 +22,7 @@
         <div property="oplcert:serial" content="%{serial}"></div>
         <div property="oplcert:notBefore" datatype="xsd:dateTime" content="%{date_before}"></div>
         <div property="oplcert:notAfter" datatype="xsd:dateTime" content="%{date_after}"></div>
-        <div rel="oplcert:SAN" resource="%{rdfa_prof_url}#identity"></div>
+        <div rel="oplcert:SAN" resource="%{webid}"></div>
 !{ca_cert_url}    <div rel="oplcert:IAN" resource="%{ca_cert_url}"></div>
         <div property="oplcert:issuer" content="%{issuer}"></div>
         <div property="oplcert:subject" content="%{subject}"></div>

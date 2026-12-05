@@ -17,9 +17,9 @@ import urllib.request
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519
-from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from public_key import new_key
+from credential_crypto import openssl, require_mldsa, is_mldsa, load_bundle, export_bundle
 
 
 def password_file(path, env):
@@ -59,9 +59,11 @@ def generate(a):
                   (NameOID.ORGANIZATION_NAME, a.org), (NameOID.COUNTRY_NAME, a.country),
                   (NameOID.STATE_OR_PROVINCE_NAME, a.state)]
     subject = x509.Name([x509.NameAttribute(oid, value) for oid, value in attributes if value])
+    if a.key_type.startswith('ml-dsa-'):
+        require_mldsa(a.key_type)
     key = new_key(a.key_type)
     def signing_hash(private):
-        if isinstance(private, ed25519.Ed25519PrivateKey):
+        if isinstance(private, ed25519.Ed25519PrivateKey) or is_mldsa(private):
             return None
         if isinstance(private, ec.EllipticCurvePrivateKey):
             return hashes.SHA256() if private.key_size == 256 else hashes.SHA384()
@@ -90,7 +92,7 @@ def generate(a):
               .sign(ca_key, signing_hash(ca_key)))
         chain = [ca]
     elif a.mode == 'local-ca' and a.ca_p12:
-        ca_key, ca, extra = pkcs12.load_key_and_certificates(Path(a.ca_p12).read_bytes(), password_file(a.ca_password_file, 'YOUID_CA_PASSWORD') or None)
+        ca_key, ca, extra = load_bundle(Path(a.ca_p12).read_bytes(), password_file(a.ca_password_file, 'YOUID_CA_PASSWORD'))
         if ca_key is None or ca is None:
             raise ValueError('CA bundle must contain a certificate and private key')
         if ca_key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != ca.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo):
@@ -158,8 +160,8 @@ def generate(a):
     if not cert.extensions.get_extension_for_class(x509.KeyUsage).value.digital_signature:
         raise ValueError('Personal certificate does not permit digital signatures')
     final_ku = cert.extensions.get_extension_for_class(x509.KeyUsage).value
-    if a.key_type.startswith('ecdsa-') and (final_ku.key_encipherment or final_ku.key_agreement):
-        raise ValueError('ECDSA signing certificate must not claim encryption or key agreement')
+    if a.key_type.startswith(('ecdsa-', 'ml-dsa-')) and (final_ku.key_encipherment or final_ku.key_agreement):
+        raise ValueError('Signing-only certificate must not claim encryption or key agreement')
     final_usage = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
     if ExtendedKeyUsageOID.CLIENT_AUTH not in final_usage:
         raise ValueError('Personal certificate does not permit clientAuth')
@@ -177,10 +179,10 @@ def generate(a):
             (stage/'ca.pem').write_bytes(ca_pem)
             (stage/'ca.cer').write_bytes(ca_pem)
             (stage/'cert-chain.pem').write_bytes(pem+ca_pem)
-            subprocess.run(['openssl', 'verify', '-purpose', 'smimesign' if a.email else 'sslclient', '-CAfile', str(stage/'ca.pem'), str(stage/'cert.pem')], check=True, capture_output=True)
-        (stage/'cert.p12').write_bytes(pkcs12.serialize_key_and_certificates(a.common_name.encode(), key, cert, chain or None, serialization.BestAvailableEncryption(password)))
+            subprocess.run([openssl(), 'verify', '-purpose', 'smimesign' if a.email else 'sslclient', '-CAfile', str(stage/'ca.pem'), str(stage/'cert.pem')], check=True, capture_output=True)
+        (stage/'cert.p12').write_bytes(export_bundle(a.common_name.encode(), key, cert, chain, password))
         if new_ca:
-            (stage/'ca.p12').write_bytes(pkcs12.serialize_key_and_certificates((a.common_name+' CA').encode(), ca_key, ca, None, serialization.BestAvailableEncryption(password)))
+            (stage/'ca.p12').write_bytes(export_bundle((a.common_name+' CA').encode(), ca_key, ca, None, password))
         for f in stage.iterdir():
             f.chmod(0o600 if f.suffix == '.p12' else 0o644)
             shutil.move(str(f), out/f.name)

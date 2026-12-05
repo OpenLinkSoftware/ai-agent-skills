@@ -45,7 +45,7 @@
     <div property="oplcert:notBefore" datatype="xsd:dateTime" content="%{date_before}"></div>
     <div property="oplcert:notAfter" datatype="xsd:dateTime" content="%{date_after}"></div>
     <div property="oplcert:serial" content="%{serial}"></div>
-    <div rel="oplcert:SAN" resource="%{rdfa_prof_url}#identity"></div>
+    <div rel="oplcert:SAN" resource="%{webid}"></div>
 !{ca_cert_url}    <div rel="oplcert:IAN" resource="%{ca_cert_url}"></div>
     <div rel="oplcert:hasPublicKey" resource="%{rdfa_pubkey_url}#PublicKey"></div>
     <div property="oplcert:fingerprint" content="%{fingerprint_hex}"></div>
@@ -76,7 +76,7 @@
     <div property="http://schema.org/name" content="%{subj_name}"></div>
     <div rel="http://schema.org/author" resource="%{rdfa_prof_url}#identity"></div>
     <div rel="http://schema.org/mainEntity" resource="%{rdfa_prof_url}#identity"></div>
-    <div rel="oplcert:SAN" resource="%{rdfa_prof_url}#identity"></div>
+    <div rel="oplcert:SAN" resource="%{webid}"></div>
     <div rel="oplcert:hasPublicKey" resource="%{rdfa_pubkey_url}#PublicKey"></div>
     <div rel="cert:key" resource="%{rdfa_pubkey_url}#PublicKey"></div>
   </div>
@@ -141,7 +141,7 @@
     <div rel="rdf:type" resource="http://www.openlinksw.com/schemas/cert#Certificate"></div>
     <div property="rdfs:label" content="Profile Document Subject: %{subj_name}"></div>
     <div rel="foaf:primaryTopic" resource="%{rdfa_prof_url}#identity"></div>
-    <div rel="oplcert:SAN" resource="%{rdfa_prof_url}#identity"></div>
+    <div rel="oplcert:SAN" resource="%{webid}"></div>
     <div rel="oplcert:hasPublicKey" resource="%{rdfa_pubkey_url}#PublicKey"></div>
     <div rel="cert:key" resource="%{rdfa_pubkey_url}#PublicKey"></div>
   </div>

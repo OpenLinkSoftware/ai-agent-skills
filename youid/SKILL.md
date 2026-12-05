@@ -14,7 +14,7 @@ description: >
 
 # YouID Skill — Web-Scale Verifiable Digital Identity
 
-Version: 1.5.0
+Version: 1.6.0
 
 ## Operating Modality — Read This First
 
@@ -32,8 +32,15 @@ What this means in practice:
 
 ---
 
+**2026-12-05 Updates (v1.6.0):**
+- Add ML-DSA-44/65/87 personal certificates and distinct companion CA keys, with required algorithm-family, parameter-set and duration elicitation. ML-DSA has no curve. Confirm the paired CA choice and intended consumer compatibility before generating user credentials.
+- Select a capable OpenSSL 3.6+ with `--openssl` / identity `-O`, or `YOUID_OPENSSL`; ML-DSA also needs `cryptography` 50+. Protected PKCS#12 round trips use an OpenSSL bridge without plaintext key files. Classical credential paths remain available.
+- Correct certificate SAN metadata to use the actual certificate WebID across profile formats, and enforce parity in the local validator.
+- Publish standard AKP public JWKs and SPKI PEM; validate the actual parameter set/key across profile representations. No classical fallback or private JWK fields are published.
+- Read [ML-DSA interoperability](references/mldsa-interoperability.md) before choosing this family. Local CMS/TLS support does not establish mail-client delivery or acceptance by a remote WebID-TLS service.
+
 **2026-12-03 Updates (v1.5.0):**
-- Elicit the credential algorithm: RSA-2048, ECDSA P-256, ECDSA P-384, or the existing specialist Ed25519 option. A new companion CA uses a separate key of the selected algorithm/curve. Elicit duration, CA workflow, and profile style before generating user credentials; reuse choices explicitly supplied for this generation.
+- Elicit the credential algorithm: RSA-2048, ECDSA P-256, ECDSA P-384, ML-DSA-44/65/87, or the existing specialist Ed25519 option. A new companion CA uses a separate key of the selected algorithm/curve or ML-DSA parameter set. Elicit duration, CA workflow, and profile style before generating user credentials; reuse choices explicitly supplied for this generation.
 - Use `generate_certificate.sh --key-type ecdsa-p256|ecdsa-p384` or `generate_identity.sh -K ecdsa-p256|ecdsa-p384`. EC issuance is available in self-signed, directly self-signed, and local-CA modes. ACME rejects non-RSA requests rather than silently substituting RSA.
 - Profiles publish public JWK and SPKI PEM, retain RSA modulus/exponent only for RSA, bind the actual certificate SAN WebID, and validate all Turtle, JSON-LD, RDFa and embedded representations. Cards display the actual leaf-key and issuer-signature algorithms.
 - Live ODS QA accepted disposable P-256 and P-384 credentials with complete URIBurner-hosted profiles on 2026-12-03; returned SAN WebIDs and certificate fingerprints matched.
@@ -133,7 +140,7 @@ compatibility links to the maintained smime-email references.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Key algorithm | Required user selection | RSA-2048, ECDSA P-256, ECDSA P-384; specialist Ed25519 |
+| Key algorithm | Required user selection | RSA-2048, ECDSA P-256/P-384, ML-DSA-44/65/87; specialist Ed25519 |
 | Certificate validity | Required user selection | Elicit duration and units; use `--validity-days N` / `-V N`, or `--validity-months N` / `-L N` |
 | Digest algorithm | sha256 | Hash for certificate fingerprint |
 | Template engine | `scripts/template_fill.py` | Python script for %{key}/!{key}/!!{key} substitution |
@@ -195,7 +202,7 @@ Before delivering any output to the user, the following MUST pass:
 ### When to Use Each
 
 - **scripts/generate_identity.sh** — Use for ALL identity generation (cert + profiles + card). This is the primary execution path. Use `-M letsencrypt` or `-M zerossl` for ACME-signed certificates. The script handles deterministic cert generation, ACME.sh orchestration, and template filling. Never bypass the script and generate artifacts manually from templates.
-- **scripts/verify_webid.sh** — Use when the user asks to verify a WebID profile. Fall back to URIBurner SPASQL (Demo.demo.execute_spasql_query) if the script fails.
+- **scripts/verify_webid.sh** — Its public-key query is RSA-only. For ML-DSA, use the algorithm-aware local validator and a separately tested live verifier as described in the ML-DSA reference; do not treat this legacy query as an ML-DSA check. For supported RSA profiles, use when the user asks to verify a WebID profile. Fall back to URIBurner SPASQL (Demo.demo.execute_spasql_query) if the script fails.
 - **curl** — Use for WebDAV/LDP upload. Follow the exact curl commands in `references/upload-backends.md`.
 - **LLM-guided** — Use ONLY for parameter collection and concept explanations. Never for generating final artifacts.
 
@@ -218,7 +225,8 @@ Read [credential-generation.md](references/credential-generation.md) before gene
    - Default storage URL (optional, PIM)
   - Social relation links (optional, list of platform URLs)
   - Bio summary (optional, free-text, for dark template bio section; set as `subj_summary` in extra data JSON)
-  - **Key algorithm (required user choice):** ask “Which credential algorithm: RSA-2048 (widest legacy WebID-TLS compatibility), ECDSA P-256, or ECDSA P-384? The companion CA will have its own key using the selected algorithm and curve. Ed25519 is available for specialist workflows; mail-client support is unverified.” Do not treat the CLI's backward-compatible RSA default as an elicited answer. Warn that a remote verifier may support RSA only before deploying EC credentials.
+  - **Key algorithm (required user choice):** ask “Which credential family: RSA-2048, ECDSA (P-256 or P-384), or ML-DSA (44, 65 or 87)? The companion CA will have its own key using the selected algorithm and curve. Ed25519 is available for specialist workflows; mail-client support is unverified.” Do not treat the CLI's backward-compatible RSA default as an elicited answer. Warn that a remote verifier may support RSA only before deploying EC credentials.
+  - **Post-quantum option:** explicitly offer ML-DSA when eliciting the algorithm family. If selected, ask which parameter set: ML-DSA-44 (category 2), ML-DSA-65 (category 3), or ML-DSA-87 (category 5). These are not curves. Confirm a new companion CA with a distinct key of that same set, or the explicitly selected existing-CA workflow; a classical issuer does not give a fully post-quantum signature chain. Read [ML-DSA interoperability](references/mldsa-interoperability.md) and explain current consumer limits before generation.
   - Certificate duration and units (required; ask the user, never assume 12 months or the app's 60 days)
   - **Nostr identity to link** (optional): a `did:nostr:…`, `npub1…`, or 64-hex key (mint one first with T8 if needed). If given, you MUST ask **"Whose identity is this?"**: *"(1) Mine — the same agent as this WebID (`owl:sameAs`), or (2) a separate agent acting on my behalf (`oplcert:hasIdentityDelegate`)?"* Pass it as `-N <id> -R same|agent`. Never assume `same`; see `references/did-nostr.md`
   - **Certificate type** (optional, default `self-signed`):
@@ -297,7 +305,8 @@ The `index.html.tpl` template includes conditional `!!{use_opal_widget}` / `!!{u
    - Organization (optional)
    - Country (optional)
    - Password (default: youid)
-   - Certificate duration and units (required; elicit and wait before generation)
+   - **Post-quantum option:** explicitly offer ML-DSA when eliciting the algorithm family. If selected, ask which parameter set: ML-DSA-44 (category 2), ML-DSA-65 (category 3), or ML-DSA-87 (category 5). These are not curves. Confirm a new companion CA with a distinct key of that same set, or the explicitly selected existing-CA workflow; a classical issuer does not give a fully post-quantum signature chain. Read [ML-DSA interoperability](references/mldsa-interoperability.md) and explain current consumer limits before generation.
+  - Certificate duration and units (required; elicit and wait before generation)
    - **Certificate type** (default: self-signed):
      - Ask: *"YouID personal CA + issued certificate (default when email is supplied), existing local CA, or explicit direct self-signing? ACME is a separate TLS workflow."*
      - If ACME: collect `--acme-domain` (parsed from WebID if omitted), `--acme-email`, and for ZeroSSL `--zerossl-api-key`

@@ -19,6 +19,7 @@ from public_key import describe
 
 CERT = Namespace('http://www.w3.org/ns/auth/cert#')
 SEC = Namespace('https://w3id.org/security#')
+OPL = Namespace('http://www.openlinksw.com/schemas/cert#')
 
 
 def representations(folder):
@@ -55,6 +56,10 @@ def validate(folder):
         keys = list(graph.objects(webid, CERT.key))
         if label in ('profile.ttl', 'profile.jsonld', 'profile_rdfa.html RDFa', 'index.html RDFa'):
             assert keys, label+': certificate SAN WebID has no cert:key binding'
+        for certificate, _, key_node in graph.triples((None, OPL.hasPublicKey, None)):
+            if key_node in own_nodes:
+                for san in graph.objects(certificate, OPL.SAN):
+                    assert san == webid, label+': Certificate SAN metadata differs from actual certificate WebID'
         for node in defining:
             jwks = list(graph.objects(node, SEC.publicKeyJwk))
             assert len(jwks) == 1, label+': ambiguous public JWK'
@@ -62,7 +67,7 @@ def validate(folder):
             # Only this identity's PublicKey nodes are compared with its certificate.
             # Delegate keys are separately compared across representations below.
             if node in own_nodes:
-                assert jwk == actual['public_key_jwk'], label+': JWK differs from certificate (curve/coordinates/key)'
+                assert jwk == actual['public_key_jwk'], label+': JWK differs from certificate (algorithm/parameters/key)'
                 assert {str(p) for p in graph.objects(node, SEC.publicKeyPem)} == {actual['public_key_pem']}, label+': SPKI PEM differs from certificate'
                 if actual['key_type'] == 'rsa':
                     assert {str(m).upper() for m in graph.objects(node, CERT.modulus)} == {actual['modulus']}, label+': RSA modulus mismatch'

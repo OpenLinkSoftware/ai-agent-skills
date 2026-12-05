@@ -10,10 +10,19 @@ import json
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 
-KEY_TYPES = ('rsa', 'ecdsa-p256', 'ecdsa-p384', 'ed25519')
+try:
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+except ImportError:
+    mldsa = None
+
+KEY_TYPES = ('rsa', 'ecdsa-p256', 'ecdsa-p384', 'ed25519', 'ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87')
 
 
 def new_key(kind):
+    if kind.startswith('ml-dsa-') and kind in KEY_TYPES:
+        if mldsa is None:
+            raise ValueError('ML-DSA requires cryptography 50 or later')
+        return getattr(mldsa, 'MLDSA'+kind.rsplit('-',1)[1]+'PrivateKey').generate()
     if kind == 'rsa':
         return rsa.generate_private_key(public_exponent=65537, key_size=2048)
     if kind in ('ecdsa-p256', 'ecdsa-p384'):
@@ -43,6 +52,11 @@ def describe(key):
     elif isinstance(key, ed25519.Ed25519PublicKey):
         jwk = {'kty': 'OKP', 'crv': 'Ed25519', 'x': b64(key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))}
         kind, label, extra = 'ed25519', 'Ed25519', {'modulus': '', 'exponent': ''}
+    elif mldsa is not None and isinstance(key, (mldsa.MLDSA44PublicKey, mldsa.MLDSA65PublicKey, mldsa.MLDSA87PublicKey)):
+        size = type(key).__name__[5:7]
+        label, kind = 'ML-DSA-'+size, 'ml-dsa-'+size
+        jwk = {'kty': 'AKP', 'alg': label, 'pub': b64(key.public_bytes_raw())}
+        extra = {'modulus': '', 'exponent': '', 'parameter_set': label, 'security_category': {'44': 2, '65': 3, '87': 5}[size]}
     else:
         raise ValueError('Unsupported public key')
     return dict(key_type=kind, key_label=label, public_key_jwk=jwk,
@@ -64,7 +78,7 @@ def template_fields(metadata):
     namespaces = {'sec': 'https://w3id.org/security#', 'cert': 'http://www.w3.org/ns/auth/cert#'}
     micro = '\n'.join(f'<meta itemprop="{namespaces[p.split(":")[0]]+p.split(":")[1]}" content="{html.escape(v, quote=True)}" />' for p, v, _ in fields)
     rows = ''.join('<div class="detail-item span-2"><span class="detail-label">'+html.escape(label)+'</span><span class="detail-value mono" style="overflow-wrap:anywhere;white-space:pre-wrap">'+html.escape(value)+'</span></div>' for label, value in [('Algorithm', metadata['key_label']), ('Public JWK', jwk), ('Public key (SPKI PEM)', pem)])
-    key_type = 'cert:RSAPublicKey' if rsa_key else 'sec:JsonWebKey2020'
+    key_type = 'cert:RSAPublicKey' if rsa_key else ('sec:JsonWebKey' if metadata['key_type'].startswith('ml-dsa-') else 'sec:JsonWebKey2020')
     return dict(public_key_type=key_type, public_key_type_iri=namespaces[key_type.split(':')[0]]+key_type.split(':')[1],
                 key_properties_ttl=ttl, key_properties_jsonld=jld, key_properties_rdfa=rdfa,
                 key_properties_microdata=micro, key_display_html=rows+rdfa)

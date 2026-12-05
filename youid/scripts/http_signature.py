@@ -38,6 +38,7 @@ import urllib.parse
 import urllib.request
 
 from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa, utils
 from cryptography.hazmat.primitives.serialization import pkcs12
 
@@ -66,7 +67,13 @@ def read_password(args):
 
 
 def load_p12(path, password):
-    key, cert, _ = pkcs12.load_key_and_certificates(open(path, "rb").read(), password)
+    try:
+        with open(path, "rb") as bundle:
+            key, cert, _ = pkcs12.load_key_and_certificates(bundle.read(), password)
+    except (ValueError, UnsupportedAlgorithm):
+        sys.exit("error: invalid bundle password or unsupported private-key format. "
+                 "ML-DSA HTTP Message Signatures are not implemented by this helper; "
+                 "do not silently substitute another credential.")
     if key is None:
         sys.exit("error: no private key in " + path)
     return key, cert

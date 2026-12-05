@@ -30,18 +30,18 @@ directory and obtain explicit authorization before replacing a deployed identity
 
 ## Certificate fields and intentional improvements
 
-- Elicit the algorithm before generation: RSA-2048, ECDSA P-256 or P-384.
+- Elicit the algorithm before generation: RSA-2048, ECDSA P-256 or P-384, or ML-DSA-44/65/87.
   The CLI retains RSA as a compatibility default; agent workflows must not silently
   choose it. A new companion CA uses the same selected algorithm/curve with a
   distinct private key. Confirm this paired choice with the user. For a different
   issuer algorithm, explicitly select an existing CA bundle.
 - RSA issuer signatures use SHA-512; P-256 issuers use ECDSA/SHA-256, P-384
   issuers use ECDSA/SHA-384. The issuer key determines the certificate signature
-  algorithm, independently of the personal key. Ed25519 uses its intrinsic hash.
-- Pass `--key-type rsa|ecdsa-p256|ecdsa-p384|ed25519`, or orchestrator `-K TYPE`.
+  algorithm, independently of the personal key. Ed25519 and ML-DSA use their intrinsic hashing; their X.509 signing API takes no external digest.
+- Pass `--key-type rsa|ecdsa-p256|ecdsa-p384|ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87`, or orchestrator `-K TYPE`. Read [ML-DSA interoperability](mldsa-interoperability.md) for its parameter-set elicitation, OpenSSL 3.6+/cryptography 50+ requirements, protected bundle bridge and consumer limits.
   EC supports local modes and CSR issuance. Existing CA private keys are never
   copied to the personal output. ACME remains RSA-only and rejects other choices.
-- ECDSA personal keys have `digitalSignature` and no `keyEncipherment` or
+- ECDSA and ML-DSA personal keys have `digitalSignature` and no `keyEncipherment` or
   `keyAgreement`; they support signing. Do not advertise S/MIME encryption from
   these signing-only credentials. See [ECDSA interoperability](ecdsa-interoperability.md).
 - CA: critical `CA:TRUE`, certificate-signing permission, a path-length limit of

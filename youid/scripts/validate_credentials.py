@@ -9,8 +9,8 @@ from pathlib import Path
 import subprocess
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.serialization import pkcs12
 from public_key import describe
+from credential_crypto import openssl, load_bundle
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 
@@ -18,7 +18,7 @@ def validate(folder, password):
     out = Path(folder)
     meta = json.loads((out/'cert_data.json').read_text())
     cert = x509.load_pem_x509_certificate((out/'cert.pem').read_bytes())
-    key, bundled, chain = pkcs12.load_key_and_certificates((out/'cert.p12').read_bytes(), password)
+    key, bundled, chain = load_bundle((out/'cert.p12').read_bytes(), password)
     assert key is not None and bundled is not None, 'Personal bundle is missing its private key or certificate'
     assert cert.fingerprint(hashes.SHA256()) == bundled.fingerprint(hashes.SHA256()), 'Personal bundle contains the wrong certificate'
     def public(k):
@@ -36,9 +36,9 @@ def validate(folder, password):
     actual = describe(cert.public_key())
     for field, value in actual.items():
         assert meta.get(field) == value, 'Public key metadata mismatch: '+field
-    if actual['key_type'].startswith('ecdsa-'):
+    if actual['key_type'].startswith(('ecdsa-', 'ml-dsa-')):
         ku = cert.extensions.get_extension_for_class(x509.KeyUsage).value
-        assert not ku.key_encipherment and not ku.key_agreement, 'ECDSA signing key has inappropriate encryption usage'
+        assert not ku.key_encipherment and not ku.key_agreement, 'Signing-only key has inappropriate encryption usage'
     email = meta.get('subj_email', '')
     if email:
         assert email in san.get_values_for_type(x509.RFC822Name), 'Email SAN mismatch'
@@ -53,13 +53,13 @@ def validate(folder, password):
         assert chain and chain[0].fingerprint(hashes.SHA256()) == ca.fingerprint(hashes.SHA256()), 'Personal bundle does not include its issuer'
         assert (out/'cert-chain.pem').read_bytes() == (out/'cert.pem').read_bytes()+(out/'ca.pem').read_bytes(), 'Combined chain does not match the public certificates'
         for purpose in ((['smimesign', 'smimeencrypt', 'sslclient'] if meta['key_type'] == 'rsa' else ['smimesign', 'sslclient']) if email else ['sslclient']):
-            subprocess.run(['openssl', 'verify', '-purpose', purpose, '-CAfile', str(out/'ca.pem'), str(out/'cert.pem')], capture_output=True, check=True)
+            subprocess.run([openssl(), 'verify', '-purpose', purpose, '-CAfile', str(out/'ca.pem'), str(out/'cert.pem')], capture_output=True, check=True)
     else:
         assert not chain, 'Direct self-signing unexpectedly includes an issuer chain'
         cert.verify_directly_issued_by(cert)
     if meta['cert_type'] == 'self-signed' and email:
         assert (out/'ca.p12').exists(), 'App-compatible email generation requires a companion CA bundle'
-        ca_key, ca_cert, _ = pkcs12.load_key_and_certificates((out/'ca.p12').read_bytes(), password)
+        ca_key, ca_cert, _ = load_bundle((out/'ca.p12').read_bytes(), password)
         assert ca_key is not None and ca_cert is not None, 'CA private bundle is incomplete'
         assert ca_cert.fingerprint(hashes.SHA256()) == ca.fingerprint(hashes.SHA256()), 'CA bundle certificate mismatch'
         assert public(ca_key.public_key()) == public(ca.public_key()), 'CA private key mismatch'
