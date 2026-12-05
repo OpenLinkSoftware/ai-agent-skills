@@ -64,7 +64,7 @@
       "oplcert:serial": "%{serial}",
 !{ca_cert_url}      "oplcert:IAN": { "@id" : "%{ca_cert_url}"},
       "oplcert:SAN": {
-        "@id": "%{jsonld_prof_url}#identity"
+        "@id": "%{webid}"
       },
       "oplcert:hasPublicKey": {
         "@id": "%{jsonld_pubkey_url}#PublicKey"
@@ -130,7 +130,7 @@
         "@id": "%{jsonld_prof_url}#identity"
       },
       "oplcert:SAN": {
-        "@id": "%{jsonld_prof_url}#identity"
+        "@id": "%{webid}"
       },
       "oplcert:hasPublicKey": {
         "@id": "%{jsonld_pubkey_url}#PublicKey"
@@ -250,7 +250,7 @@
         "@id": "%{jsonld_prof_url}#identity"
       },
       "oplcert:SAN": {
-        "@id": "%{jsonld_prof_url}#identity"
+        "@id": "%{webid}"
       },
       "oplcert:hasPublicKey": {
         "@id": "%{jsonld_pubkey_url}#PublicKey"

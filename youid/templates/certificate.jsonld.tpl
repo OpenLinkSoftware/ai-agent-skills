@@ -51,7 +51,7 @@
     {
       "@id": "%{jsonld_cert_url}#cert",
       "@type": "oplcert:Certificate",%{ian}
-      "oplcert:SAN": "%{jsonld_prof_url}#identity",
+      "oplcert:SAN": "%{webid}",
 !{ca_cert_url}      "oplcert:IAN": { "@id" : "%{ca_cert_url}"},
       "oplcert:issuer": "%{issuer}",
       "oplcert:notAfter": {

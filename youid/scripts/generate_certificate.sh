@@ -13,7 +13,7 @@
 #       --common-name <name> --webid <uri> \
 #       [--email <email>] [--org <org>] [--country <country>] [--state <state>] \
 #       [--password <password>] [--output-dir <dir>] [--validity-days <days>] \
-#       [--key-type rsa|ecdsa-p256|ecdsa-p384|ed25519]   (ed25519: self-signed only; required for Cloudflare Web Bot Auth) \
+#       [--key-type rsa|ecdsa-p256|ecdsa-p384|ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87]   (ed25519: self-signed only; required for Cloudflare Web Bot Auth) \
 #       [--password-file <file>] [--ca-p12 <file>] [--ca-password-file <file>] [--ca-url <url>] \
 #       [--acme-domain <domain>] [--acme-email <email>] [--zerossl-api-key <key>] \
 #       [--acme-staging]
@@ -51,6 +51,7 @@ ACME_EMAIL=""
 ZEROSSL_API_KEY=""
 ACME_STAGING=0
 KEY_TYPE="rsa"
+OPENSSL_BIN="${YOUID_OPENSSL:-openssl}"
 CA_P12=""
 CA_PASSWORD_FILE=""
 CA_URL=""
@@ -83,6 +84,7 @@ if [[ "$1" == --* ]]; then
             --ca-p12) CA_P12="$2"; shift 2 ;;
             --ca-password-file) CA_PASSWORD_FILE="$2"; shift 2 ;;
             --ca-url) CA_URL="$2"; shift 2 ;;
+            --openssl) OPENSSL_BIN="$2"; shift 2 ;;
             --key-type) KEY_TYPE="$2"; shift 2 ;;
             --acme-domain) ACME_DOMAIN="$2"; shift 2 ;;
             --acme-email) ACME_EMAIL="$2"; shift 2 ;;
@@ -107,6 +109,7 @@ else
 fi
 
 # ---- Validation ----
+export YOUID_OPENSSL="$OPENSSL_BIN"
 if [ -n "$PASSWORD_FILE" ]; then
     PASSWORD=$(cat "$PASSWORD_FILE")
 fi
@@ -131,8 +134,8 @@ if [ -z "$CN" ] || [ -z "$WEBID" ]; then
     exit 1
 fi
 
-if [[ ! "$KEY_TYPE" =~ ^(rsa|ecdsa-p256|ecdsa-p384|ed25519)$ ]]; then
-    echo "Error: --key-type must be rsa, ecdsa-p256, ecdsa-p384 or ed25519"
+if [[ ! "$KEY_TYPE" =~ ^(rsa|ecdsa-p256|ecdsa-p384|ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87)$ ]]; then
+    echo "Error: --key-type must be rsa, ecdsa-p256, ecdsa-p384, ed25519, ml-dsa-44, ml-dsa-65 or ml-dsa-87"
     exit 1
 fi
 if [ "$KEY_TYPE" = "ed25519" ] && [ "$MODE" != "self-signed" ] && [ "$MODE" != "direct-self-signed" ]; then
@@ -205,7 +208,7 @@ case "$MODE" in
             --email "$EMAIL" --org "$ORG" --country "$COUNTRY" --state "$STATE" \
             --key-type "$KEY_TYPE" --days "$VALIDITY_DAYS" --output-dir "$OUT_DIR" \
             --ca-p12 "$CA_P12" --ca-password-file "$CA_PASSWORD_FILE" --ca-url "$CA_URL"
-        ISSUER=$(openssl x509 -in "$OUT_DIR/cert.pem" -issuer -noout | sed 's/issuer=//')
+        ISSUER=$("$OPENSSL_BIN" x509 -in "$OUT_DIR/cert.pem" -issuer -noout | sed 's/issuer=//')
         if [ -f "$OUT_DIR/ca.pem" ]; then CA_CERT_URL="ca.pem"; fi
         ;;
 
@@ -256,7 +259,7 @@ case "$MODE" in
         rm -f "${OUT_DIR}/csr.pem"
 
         # Extract issuer from CA-signed cert
-        ISSUER=$(openssl x509 -in "${OUT_DIR}/cert.pem" -issuer -noout | sed 's/issuer=//' | sed 's/^ *//')
+        ISSUER=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -issuer -noout | sed 's/issuer=//' | sed 's/^ *//')
 
         # Set CA cert URL based on issuer
         if echo "$ISSUER" | grep -qi "Let's Encrypt"; then
@@ -278,11 +281,11 @@ esac
 # (shared by all modes)
 
 # Export DER format
-openssl x509 -in "${OUT_DIR}/cert.pem" -outform DER -out "${OUT_DIR}/cert.crt"
+"$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -outform DER -out "${OUT_DIR}/cert.crt"
 
 # Export PKCS#12 (key.pem exists for self-signed; kept for ACME modes)
 if { [ "$MODE" = "letsencrypt" ] || [ "$MODE" = "zerossl" ]; } && [ -f "${OUT_DIR}/key.pem" ]; then
-    openssl pkcs12 -export \
+    "$OPENSSL_BIN" pkcs12 -export \
         -in "${OUT_DIR}/cert.pem" \
         -inkey "${OUT_DIR}/key.pem" \
         -out "${OUT_DIR}/cert.p12" \
@@ -295,8 +298,8 @@ fi
 echo "Extracting certificate data..."
 
 # Extract fingerprints
-FINGERPRINT_HEX=$(openssl x509 -in "${OUT_DIR}/cert.pem" -fingerprint -sha1 -noout | cut -d= -f2 | tr '[:upper:]' '[:upper:]')
-FINGERPRINT_256_HEX=$(openssl x509 -in "${OUT_DIR}/cert.pem" -fingerprint -sha256 -noout | cut -d= -f2 | tr '[:upper:]' '[:upper:]')
+FINGERPRINT_HEX=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -fingerprint -sha1 -noout | cut -d= -f2 | tr '[:upper:]' '[:upper:]')
+FINGERPRINT_256_HEX=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -fingerprint -sha256 -noout | cut -d= -f2 | tr '[:upper:]' '[:upper:]')
 FINGERPRINT_COLON="$FINGERPRINT_HEX"
 
 # Fingerprint without colons
@@ -304,7 +307,7 @@ FP_NOCOLON=$(echo "$FINGERPRINT_HEX" | tr -d ':')
 FP_256_NOCOLON=$(echo "$FINGERPRINT_256_HEX" | tr -d ':')
 
 # Compute NI URI (base64url-encoded SHA-256 of DER)
-DER_SHA256_B64=$(openssl x509 -in "${OUT_DIR}/cert.pem" -outform DER | openssl dgst -sha256 -binary | base64 | tr '+/' '-_' | tr -d '=')
+DER_SHA256_B64=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -outform DER | "$OPENSSL_BIN" dgst -sha256 -binary | base64 | tr '+/' '-_' | tr -d '=')
 NI_URI="ni:///sha-256;${DER_SHA256_B64}"
 
 # Compute DI URI
@@ -316,24 +319,24 @@ VCARD_DIGEST_URI="data:text/plain;sha-256;${FP_256_NOCOLON}"
 # Modulus (hex)
 # (RSA only — an Ed25519 cert has no modulus/exponent; publish its key as a JWK instead)
 if [ "$KEY_TYPE" = "rsa" ]; then
-    MODULUS=$(openssl x509 -in "${OUT_DIR}/cert.pem" -modulus -noout | sed 's/Modulus=//')
+    MODULUS=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -modulus -noout | sed 's/Modulus=//')
 else
     MODULUS=""
 fi
 
 # Exponent (extract from cert, default 65537 for RSA)
 if [ "$KEY_TYPE" = "rsa" ]; then
-    EXPONENT=$(openssl x509 -in "${OUT_DIR}/cert.pem" -text -noout | awk '/Exponent:/ {print $2}' || echo "65537")
+    EXPONENT=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -text -noout | awk '/Exponent:/ {print $2}' || echo "65537")
 else
     EXPONENT=""
 fi
 
 # Serial number
-SERIAL=$(openssl x509 -in "${OUT_DIR}/cert.pem" -serial -noout | cut -d= -f2 | tr '[:upper:]' '[:upper:]')
+SERIAL=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -serial -noout | cut -d= -f2 | tr '[:upper:]' '[:upper:]')
 
 # Dates (ISO 8601)
-NOT_BEFORE=$(openssl x509 -in "${OUT_DIR}/cert.pem" -dates -noout | grep notBefore | cut -d= -f2)
-NOT_AFTER=$(openssl x509 -in "${OUT_DIR}/cert.pem" -dates -noout | grep notAfter | cut -d= -f2)
+NOT_BEFORE=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -dates -noout | grep notBefore | cut -d= -f2)
+NOT_AFTER=$("$OPENSSL_BIN" x509 -in "${OUT_DIR}/cert.pem" -dates -noout | grep notAfter | cut -d= -f2)
 
 # Convert dates to ISO 8601
 if [[ "$OSTYPE" == "darwin"* ]]; then
@@ -346,7 +349,7 @@ fi
 
 # Email hash
 if [ -n "$EMAIL" ]; then
-    PDP_MAIL_SHA1=$(printf "%s" "$EMAIL" | openssl dgst -sha1 | cut -d' ' -f2)
+    PDP_MAIL_SHA1=$(printf "%s" "$EMAIL" | "$OPENSSL_BIN" dgst -sha1 | cut -d' ' -f2)
 else
     PDP_MAIL_SHA1=""
 fi

@@ -32,6 +32,7 @@
 #   -V <days>           Required selected duration in days (or use -L)
 #   -L <months>         Required selected duration in calendar months (or use -V)
 #   -f <data_json>      Path to additional JSON data (for social relations, OPAL settings, etc.)
+#   -O <openssl>        Selected OpenSSL executable (ML-DSA needs 3.6+)
 #   -K <key_type>       rsa, ecdsa-p256, ecdsa-p384, ed25519 (elicit before generation)
 #   -M <cert_type>      Certificate type: self-signed, direct-self-signed, local-ca, letsencrypt, zerossl (default: self-signed)
 #   -D <domain>         ACME domain (for letsencrypt/zerossl; default: extracted from WebID)
@@ -71,8 +72,9 @@ CA_PASSWORD_FILE=""
 CA_URL=""
 KEY_TYPE="rsa"
 
-while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:A:F:U:L:K:h" opt; do
+while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:A:F:U:L:K:O:h" opt; do
     case $opt in
+        O) export YOUID_OPENSSL="$OPTARG" ;;
         K) KEY_TYPE="$OPTARG" ;;
         n) NAME="$OPTARG" ;;
         w) WEBID="$OPTARG" ;;
@@ -98,7 +100,7 @@ while getopts "n:w:t:e:o:c:s:p:b:d:P:u:S:T:V:f:C:M:D:Z:A:F:U:L:K:h" opt; do
         A) CA_P12="$OPTARG" ;;
         F) CA_PASSWORD_FILE="$OPTARG" ;;
         U) CA_URL="$OPTARG" ;;
-        h) echo "Usage: $0 -n <name> -w <webid> [-t title] [-e email] [-o org] [-c country] [-s state] [-p password] [-b base_url] [-d out_dir] [-P photo_url] [-u pdp_url] [-S pim_storage] [-T style] [-K rsa|ecdsa-p256|ecdsa-p384|ed25519] [-V validity_days] [-f extra.json] [-C chat_config] [-M cert_type] [-D acme_domain] [-Z zerossl_api_key]"
+        h) echo "Usage: $0 -n <name> -w <webid> [-t title] [-e email] [-o org] [-c country] [-s state] [-p password] [-b base_url] [-d out_dir] [-P photo_url] [-u pdp_url] [-S pim_storage] [-T style] [-K rsa|ecdsa-p256|ecdsa-p384|ed25519|ml-dsa-44|ml-dsa-65|ml-dsa-87] [-V validity_days] [-f extra.json] [-C chat_config] [-M cert_type] [-D acme_domain] [-Z zerossl_api_key]"
            exit 0 ;;
         *) echo "Unknown option -$opt"; exit 1 ;;
     esac

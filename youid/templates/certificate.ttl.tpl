@@ -13,7 +13,7 @@
          oplcert:notBefore "%{date_before}"^^xsd:dateTime ; 
          oplcert:notAfter "%{date_after}"^^xsd:dateTime ; 
          oplcert:serial "%{serial}" ; 
-         oplcert:SAN <%{prof_url}#identity> ; %{ian}
+         oplcert:SAN <%{webid}> ; %{ian}
 !{ca_cert_url}         oplcert:IAN <%{ca_cert_url}> ;
          oplcert:hasPublicKey <%{pubkey_url}#PublicKey> ;  
          oplcert:fingerprint "%{fingerprint_hex}" ; 

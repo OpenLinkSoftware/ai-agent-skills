@@ -22,7 +22,7 @@
     <meta itemprop="notBefore" content="%{date_before}" />
     <meta itemprop="notAfter" content="%{date_after}" />
     <meta itemprop="serial" content="%{serial}" />
-    <link itemprop="SAN" href="%{prof_url}#identity" />
+    <link itemprop="SAN" href="%{webid}" />
 !{ca_cert_url}    <link itemprop="http://www.openlinksw.com/schemas/cert#IAN" href="%{ca_cert_url}" />
     <link itemprop="hasPublicKey" href="%{pubkey_url}#PublicKey" />
     <meta itemprop="fingerprint" content="%{fingerprint_hex}" />
