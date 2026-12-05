@@ -1537,7 +1537,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_DEPLOY_SKINNED
   {
     declare raw_param any;
     declare raw_name, raw_ext, raw_ctype varchar;
-    declare raw_content any;
+    declare raw_content, raw_mod any;
     declare raw_found int;
 
     raw_param := http_param (''raw'');
@@ -1548,10 +1548,11 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_DEPLOY_SKINNED
       raw_content := null;
       if (strchr (raw_name, ''/'') is null and raw_name not like ''._%'' and raw_name <> ''index.vsp'' and raw_name <> ''newsletter.vsp'')
       {
-        for (select RES_CONTENT as _c from WS.WS.SYS_DAV_RES where RES_FULL_PATH = concat (''{{DAV_COLLECTION}}'', raw_name)) do
+        for (select RES_CONTENT as _c, RES_MOD_TIME as _m from WS.WS.SYS_DAV_RES where RES_FULL_PATH = concat (''{{DAV_COLLECTION}}'', raw_name)) do
         {
           raw_found := 1;
           raw_content := _c;
+          raw_mod := _m;
         }
       }
       if (raw_found = 0)
@@ -1583,30 +1584,76 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_DEPLOY_SKINNED
         when ''pdf''  then ''application/pdf''
         else ''application/octet-stream''
       end;
-      http_header (sprintf (''Content-Type: %s\r\n'', raw_ctype));
-      -- A page past ~9 MB cannot be turned into a string for the sibling-link rewrite
-      -- (SR072); it is streamed unchanged instead.
-      if ((raw_ext = ''html'' or raw_ext = ''htm'') and length (raw_content) < 9000000)
+      -- Every ?raw= response carries an ETag (a browser revalidates and gets
+      -- 304 Not Modified while nothing changed), and a page rewrite is cached
+      -- in WEBLOG_PAGE_CACHE under its own key. The rewrite used to loop over
+      -- every file anywhere under the folder (about 1,100 on the URIBurner
+      -- weblog, most in post asset subfolders) running replace() over the
+      -- whole page each time: 20 to 54 s for an 866 KB post (2026-12-04).
+      -- It now considers only files directly in the folder (the only ones
+      -- ?raw= serves), found by the indexed RES_COL, and replaces only names
+      -- the page actually contains.
       {
-        declare html_text varchar;
-        declare sib_name varchar;
-        html_text := blob_to_string (raw_content);
-        for (select RES_NAME as _sib
-               from WS.WS.SYS_DAV_RES
-              where RES_FULL_PATH like ''{{DAV_COLLECTION}}%''
-                and RES_NAME <> raw_name
-                and RES_NAME <> ''index.vsp''
-                and RES_NAME <> ''newsletter.vsp''
-                and RES_NAME not like ''._%'') do
+        declare raw_etag, raw_inm, raw_sig, raw_cached, raw_cache_coll varchar;
+        declare raw_col_id, sib_ses any;
+        raw_col_id := DB.DBA.DAV_SEARCH_ID (''{{DAV_COLLECTION}}'', ''C'');
+        sib_ses := string_output ();
+        http (concat (raw_name, ''|'', cast (raw_mod as varchar)), sib_ses);
+        if ((raw_ext = ''html'' or raw_ext = ''htm'') and length (raw_content) < 9000000 and isinteger (raw_col_id))
         {
-          sib_name := _sib;
-          html_text := replace (html_text, sprintf (''"%s"'', sib_name), sprintf (''"{{PUBLIC_ROUTE}}?raw=%s"'', sib_name));
+          for (select RES_NAME as _sib from WS.WS.SYS_DAV_RES where RES_COL = raw_col_id order by RES_NAME) do
+            http (concat (''|'', _sib), sib_ses);
         }
-        http (html_text);
-      }
-      else
-      {
-        http (raw_content);
+        raw_sig := md5 (string_output_string (sib_ses));
+        raw_etag := concat (''"raw-'', raw_sig, ''"'');
+        raw_inm := http_request_header (http_request_header (), ''If-None-Match'', null, null);
+        if (isstring (raw_inm) and raw_inm = raw_etag)
+        {
+          http_request_status (''HTTP/1.1 304 Not Modified'');
+          http_header (concat (''ETag: '', raw_etag, ''\r\nCache-Control: no-cache\r\n''));
+          return;
+        }
+        http_header (concat (''Content-Type: '', raw_ctype, ''\r\nETag: '', raw_etag, ''\r\nCache-Control: no-cache\r\n''));
+        -- A page past ~9 MB cannot be turned into a string for the sibling-link
+        -- rewrite (SR072); it is streamed unchanged instead.
+        if ((raw_ext = ''html'' or raw_ext = ''htm'') and length (raw_content) < 9000000)
+        {
+          declare html_text varchar;
+          raw_cache_coll := concat (''{{DAV_COLLECTION}}#raw:'', raw_name);
+          raw_cached := null;
+          {
+            declare exit handler for sqlstate ''*'' { raw_cached := null; };
+            raw_cached := DB.DBA.WEBLOG_PAGE_CACHE_GET (raw_cache_coll, raw_name, raw_sig);
+          }
+          if (raw_cached is not null)
+          {
+            http (raw_cached);
+            return;
+          }
+          html_text := blob_to_string (raw_content);
+          if (isinteger (raw_col_id))
+          {
+            for (select RES_NAME as _sib from WS.WS.SYS_DAV_RES
+                  where RES_COL = raw_col_id
+                    and RES_NAME <> raw_name
+                    and RES_NAME <> ''index.vsp''
+                    and RES_NAME <> ''newsletter.vsp''
+                    and RES_NAME not like ''._%'') do
+            {
+              if (strstr (html_text, concat (''"'', _sib, ''"'')) is not null)
+                html_text := replace (html_text, concat (''"'', _sib, ''"''), concat (''"{{PUBLIC_ROUTE}}?raw='', _sib, ''"''));
+            }
+          }
+          http (html_text);
+          {
+            declare exit handler for sqlstate ''*'' { ; };
+            DB.DBA.WEBLOG_PAGE_CACHE_PUT (raw_cache_coll, raw_name, raw_sig, html_text);
+          }
+        }
+        else
+        {
+          http (raw_content);
+        }
       }
       return;
     }
