@@ -137,6 +137,8 @@ CHECKS = {
         "If-None-Match",
         "WEBLOG_PAGE_CACHE_PUT",
         "WEBLOG_PAGE_CACHE_WARM",
+        "raw_cache_coll := concat (''{{DAV_COLLECTION}}#raw:'', raw_name);",
+        "concat (''\"raw-'', raw_sig, ''\"'')",
         "weblog-page-cache-warm:%s",
         "WEBLOG_NEWSLETTER_TRY_DASHBOARD_REFRESH (coll);",
         "(?m)^#[[:space:]]+([^[:cntrl:]]+)",
