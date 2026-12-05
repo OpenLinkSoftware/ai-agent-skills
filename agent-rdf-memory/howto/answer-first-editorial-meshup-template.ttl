@@ -1,0 +1,47 @@
+@prefix :       <#> .
+@prefix schema: <http://schema.org/> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+
+<> a schema:CreativeWork ;
+    schema:name "howto/answer-first-editorial-meshup-template.ttl"@en ;
+    schema:description "Companion for preferences.ttl Step 393: the Answer-First Editorial Meshup template registered in rdf-infographic-skill's template collection on 2026-12-03."@en ;
+    schema:dateCreated "2026-12-03T21:19:08Z"^^xsd:dateTime ;
+    schema:dateModified "2026-12-03T21:19:08Z"^^xsd:dateTime ;
+    schema:author <https://linkedin.com/in/kidehen#this> ;
+    schema:about :howto .
+
+:howto a schema:HowTo ;
+    schema:name "Reuse the Answer-First Editorial Meshup template for competition-grade meshups"@en ;
+    schema:description """Registered at Kingsley's request ('Yes, register it') after he asked whether the redesigned Euclid competition entry had been added to the template collection. The design came from his challenge 'Is this the best you can offer for a competition entry regarding UI/UX expertise in modern visual communications?', which led to an answer-first redesign of the Euclid × VOICE and LOAM collection and the same redesign of the Neo4j Document Intelligence × VOICE collection, both published on URIBurner DAV the same day."""@en ;
+    schema:step :step-where, :step-when, :step-structure, :step-adapt, :step-gates ;
+    schema:workExample <https://linkeddata.uriburner.com/DAV/demos/daas/euclid-moats-systems-of-action-voice-loam-meshup-claude_opus_5_5-1.html>,
+        <https://linkeddata.uriburner.com/DAV/demos/daas/neo4j-document-intelligence-vs-voice-meshup-claude_opus_5_5-1.html> ;
+    rdfs:seeAlso <../preferences.ttl#step-answerFirstEditorialMeshupTemplate>, <../preferences.ttl#step-registerNewInfographicTemplate>,
+        <../../rdf-infographic-skill/references/template-options.md>, <code-sample-coloring.ttl>, <voice-semantic-layer-and-loam-in-use.ttl>,
+        <comparative-meshup-objectivity.ttl>, <../sessions/2026-12-03-claude_opus_5_5-claude_code-2.ttl> .
+
+:step-where a schema:HowToStep ;
+    schema:position "1"^^xsd:integer ;
+    schema:name "Where the template lives"@en ;
+    schema:text """Exemplar: rdf-infographic-skill/assets/templates/answer-first-editorial-meshup-claude_opus_5_5.html (byte-identical to the published Euclid page). Build kit: rdf-infographic-skill/assets/templates/answer-first-editorial-meshup-claude_opus_5_5-kit/ (build_ttl.py, compose.py, ed.css, ed2.css, codehl.py, build_md.py, build_all.sh, sparql_run.py, acronyms.py, check_acronyms.py, README.md) with comparison-variant/ for the side-by-side form. Catalogue entry: references/template-options.md, 'Answer-First Editorial Meshup'; pointer sentence in SKILL.md. Original builds: {LLM_ROOT}/Claude Generated/_build/euclid-moat-voice-loam and _build/neo4j-document-intelligence-voice."""@en .
+
+:step-when a schema:HowToStep ;
+    schema:position "2"^^xsd:integer ;
+    schema:name "When to choose it over the Interactive Visual Storytelling template"@en ;
+    schema:text """Choose it when the brief asks how something is made possible, or when the piece is a stage-by-stage comparison of a vendor pipeline with VOICE. Choose the Gemini 4 Neon 'Interactive Visual Storytelling & Architecture Simulator' when the source is dominated by quantitative before/after shifts and a 10+ category audit. If both fit and the user has not chosen, ask a closed question naming the two."""@en .
+
+:step-structure a schema:HowToStep ;
+    schema:position "3"^^xsd:integer ;
+    schema:name "What makes it work: answer first, figures over paragraphs, acts, proof built for reading"@en ;
+    schema:text """Hero with title, tagline, thesis picture and count-up stats only; the answer to the brief in section 2 (an equation of needs with supplier tags and query chips, or At a glance lanes for comparisons) followed by the short version with key examples linked to their fragments; source sections as figure cards with one headline figure quoted from the source; directional charts that say when the source gives no values; Act I/II/III eyebrows and a progress bar naming the act; mechanism visuals synced with cards; an evidence ledger; full-width proof cards with coloured code beside a three-row result table. Measured effect on the Euclid page: answer reached at 1.3 screens instead of about 6; Act I 1.5 screens instead of 4; proof cards about 420 px each."""@en .
+
+:step-adapt a schema:HowToStep ;
+    schema:position "4"^^xsd:integer ;
+    schema:name "Adapt the data, never the facts"@en ;
+    schema:text """Replace every data list in build_ttl.py from the new source; never carry Euclid, Neo4j, VOICE or LOAM prose, figures or IRIs into another topic. Rebuild DECK_LINKS against the new abstract (the build asserts each phrase exists). Set paths, STEM, SRC and generator arguments in build_all.sh, and place codehl.py at _build/_shared/ or change its import."""@en .
+
+:step-gates a schema:HowToStep ;
+    schema:position "5"^^xsd:integer ;
+    schema:name "Gates to rerun"@en ;
+    schema:text """validate-kg-compliance.sh 23/23; validate-harness-contract.py PASS (run it on the routed copy under {LLM_ROOT}: it reports any HTML inside a git repository, the template asset included, as an output-location violation); acronyms 0 misses; Step 387 code-colouring gate; no broken fragment links; no overflow at 375 px light and 1280 px dark; no console errors; objectivity grep; Steps 390 and 391 check for VOICE/LOAM pages; after publishing, HEAD each DAV file (Step 294) and run the companion-graph queries."""@en .
