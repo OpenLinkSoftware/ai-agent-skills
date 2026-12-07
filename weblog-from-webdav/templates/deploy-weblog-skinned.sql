@@ -309,6 +309,71 @@ CREATE PROCEDURE DB.DBA.WEBLOG_POST_LIST_TITLE (IN rid INTEGER, IN rmod DATETIME
 
 -- A digest of everything the public page shows; any change to a post, a
 -- category, a pin, a weblog setting or the page template changes it.
+-- ==========================================================================
+-- Publish date of a post. A post's file time changes whenever the file is
+-- re-uploaded, so ordering by it moved old posts to the top after a maintenance
+-- edit (URIBurner, 2026-12-07). The date is now recorded once, by path, and
+-- kept across re-uploads. Order of precedence:
+--   1. the post's DAV property weblog:datePublished (set it to correct a date)
+--   2. the date recorded in DB.DBA.WEBLOG_POST_DATE
+--   3. first sight: <meta property="article:published_time">, else file time
+-- schema:datePublished is deliberately NOT read: in generated pages it often
+-- describes the source article, not the post. Do not empty this table.
+-- ==========================================================================
+CREATE PROCEDURE DB.DBA.TMP_WEBLOG_DATE_TABLE ()
+{
+  DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; };
+  exec ('CREATE TABLE DB.DBA.WEBLOG_POST_DATE (WPD_PATH VARCHAR NOT NULL, WPD_PUBLISHED DATETIME, PRIMARY KEY (WPD_PATH))');
+}
+;
+DB.DBA.TMP_WEBLOG_DATE_TABLE ();
+DROP PROCEDURE DB.DBA.TMP_WEBLOG_DATE_TABLE;
+
+CREATE PROCEDURE DB.DBA.WEBLOG_DATE_PARSE (IN s VARCHAR)
+{
+  declare exit handler for sqlstate '*' { return null; };
+  if (s is null) return null;
+  s := replace (trim (s), 'T', ' ');
+  if (length (s) < 10) return null;
+  if (length (s) > 19) s := subseq (s, 0, 19);
+  if (length (s) = 16) s := concat (s, ':00');
+  if (length (s) <> 19) s := subseq (s, 0, 10);
+  return stringdate (s);
+}
+;
+
+CREATE PROCEDURE DB.DBA.WEBLOG_POST_DATE (IN full_path VARCHAR, IN rid INTEGER, IN rmod DATETIME)
+{
+  declare d, rows any;
+  declare st, msg, head, v varchar;
+  declare exit handler for sqlstate '*' { return rmod; };
+  for (select PROP_VALUE as _v from WS.WS.SYS_DAV_PROP
+        where PROP_PARENT_ID = rid and PROP_TYPE = 'R' and PROP_NAME = 'weblog:datePublished') do
+  {
+    d := DB.DBA.WEBLOG_DATE_PARSE (cast (_v as varchar));
+    if (d is not null) return d;
+  }
+  -- exec (), as for the caches: no compile-time dependency on the table.
+  st := '00000';
+  rows := null;
+  exec ('select WPD_PUBLISHED from DB.DBA.WEBLOG_POST_DATE where WPD_PATH = ?', st, msg, vector (full_path), 1, null, rows);
+  if (st = '00000' and rows is not null and length (rows) > 0)
+    return rows[0][0];
+  head := '';
+  for (select RES_CONTENT as _c from WS.WS.SYS_DAV_RES where RES_ID = rid) do
+    head := blob_to_string (subseq (_c, 0, case when length (_c) > 200000 then 200000 else length (_c) end));
+  d := null;
+  v := regexp_substr ('(?i)property=["'']article:published_time["''][[:space:]]+content=["'']([0-9T: -]+)', head, 1);
+  if (v is not null)
+    d := DB.DBA.WEBLOG_DATE_PARSE (v);
+  if (d is null or d > now ())
+    d := rmod;
+  st := '00000';
+  exec ('insert soft DB.DBA.WEBLOG_POST_DATE (WPD_PATH, WPD_PUBLISHED) values (?, ?)', st, msg, vector (full_path, d));
+  return d;
+}
+;
+
 CREATE PROCEDURE DB.DBA.WEBLOG_PAGE_FINGERPRINT (IN coll VARCHAR)
 {
   declare ses, col_id any;
@@ -339,7 +404,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_PAGE_FINGERPRINT (IN coll VARCHAR)
            from WS.WS.SYS_DAV_RES R, WS.WS.SYS_DAV_PROP P
           where R.RES_COL = col_id and (R.RES_NAME like '%.html' or R.RES_NAME like '%.md')
             and P.PROP_PARENT_ID = R.RES_ID and P.PROP_TYPE = 'R'
-            and P.PROP_NAME in ('schema:category', 'schema:position')
+            and P.PROP_NAME in ('schema:category', 'schema:position', 'weblog:datePublished')
           order by R.RES_ID, P.PROP_NAME) do
       http (concat ('|', cast (_id as varchar), ':', _n, '=', cast (_v as varchar)), ses);
   }
@@ -2463,7 +2528,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_DEPLOY_SKINNED
       declare exit handler for sqlstate ''*'' { s := _name; };
       s := DB.DBA.WEBLOG_POST_LIST_TITLE (_id, _mod, _name);
     }
-    all_rows := vector_concat (all_rows, vector (vector (_name, _mod, s, ext, stem)));
+    all_rows := vector_concat (all_rows, vector (vector (_name, DB.DBA.WEBLOG_POST_DATE (''{{DAV_COLLECTION}}'' || _name, _id, _mod), s, ext, stem)));
     }
   }
   else
@@ -2493,8 +2558,23 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_DEPLOY_SKINNED
       declare exit handler for sqlstate ''*'' { s := _name; };
       s := DB.DBA.WEBLOG_POST_LIST_TITLE (_id, _mod, _name);
     }
-    all_rows := vector_concat (all_rows, vector (vector (_name, _mod, s, ext, stem)));
+    all_rows := vector_concat (all_rows, vector (vector (_name, DB.DBA.WEBLOG_POST_DATE (''{{DAV_COLLECTION}}'' || _name, _id, _mod), s, ext, stem)));
     }
+  }
+
+  -- Newest publish date first (not newest file time).
+  {
+    declare by_date any;
+    declare k int;
+    by_date := make_array (length (all_rows) * 2, ''any'');
+    for (k := 0; k < length (all_rows); k := k + 1)
+    {
+      by_date[k * 2] := concat (datestring (all_rows[k][1]), ''|'', all_rows[k][0]);
+      by_date[k * 2 + 1] := all_rows[k];
+    }
+    gvector_sort (by_date, 2, 0, 0);
+    for (k := 0; k < length (all_rows); k := k + 1)
+      all_rows[k] := by_date[k * 2 + 1];
   }
 
   -- Pass 2: keep every .html; keep a .md only when no .html counterpart shares its stem

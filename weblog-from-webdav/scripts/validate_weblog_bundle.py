@@ -98,6 +98,7 @@ CHECKS = {
         "weblog_admin_csrf",
         "weblog:faviconUrl",
         "WEBLOG_POST_SOCIAL",
+        "WEBLOG_POST_DATE",
         "WEBLOG_POST_RDFA",
         "WEBLOG_POST_JSONLD",
         "application/ld+json",
