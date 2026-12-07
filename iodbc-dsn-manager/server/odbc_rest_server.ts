@@ -78,6 +78,9 @@ interface OdbcPaths {
 }
 
 function getPaths(): OdbcPaths {
+  if (process.platform !== "darwin" && process.platform !== "linux") {
+    throw new Error(`Unsupported platform: ${process.platform}. This REST bridge supports macOS/Linux only. For Windows use native PowerShell Wdac and System.Data.Odbc; see references/windows-odbc.md.`);
+  }
   const home = os.homedir();
   if (process.platform === "darwin") {
     return {

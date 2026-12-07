@@ -1,16 +1,17 @@
 ---
 name: iodbc-dsn-manager
-description: Configure and verify ODBC Data Source Names (DSNs) using iODBC or unixODBC. Supports three execution modes in priority order: (C) OpenLink www_sv Admin Assistant HTTP server — preferred when available; (B) odbc_rest_server.py REST bridge — for remote/sandbox access; (A) local CLI via iodbctest/isql. Works on macOS and Linux. Covers all DSN types: MT (Multi-Tier), Virtuoso, Unix Lite, and single-tier. Use when the user asks to list, test, configure, add, or troubleshoot ODBC DSNs.
+description: "Configure, list, inspect, create, edit, test and troubleshoot ODBC DSNs. Uses iODBC/unixODBC on macOS/Linux via OpenLink www_sv, the bundled REST bridge or local CLI; uses Microsoft ODBC Driver Manager on Windows via PowerShell Wdac, ODBC Administrator and .NET connection tests. Handles User/System scope and 32-bit/64-bit Windows drivers."
 ---
 
 # ODBC DSN Manager Skill
-## iODBC + unixODBC · macOS + Linux · www_sv · REST · Local CLI
+## iODBC + unixODBC + Microsoft ODBC · macOS + Linux + Windows
 
 ## Purpose
 Manage and verify ODBC Data Source Names using the best available interface — automatically selected in this priority order:
 
 | Priority | Mode | When to use |
 |---|---|---|
+| **Windows** | **W — Native Windows** | Windows target: PowerShell Wdac + .NET ODBC; see Windows reference |
 | **1 (preferred)** | **C — www_sv** | OpenLink Admin Assistant running (or startable) on port 8000 |
 | **2** | **B — REST bridge** | `odbc_rest_server.py` running on the target machine |
 | **3 (fallback)** | **A — Local CLI** | Claude Code running directly on the ODBC machine |
@@ -18,6 +19,8 @@ Manage and verify ODBC Data Source Names using the best available interface — 
 ---
 
 ## Execution Routing
+
+For Windows targets, select Mode W first. The following fallback order is for macOS/Linux.
 
 Default execution order for remote or REST interactions:
 
@@ -32,6 +35,19 @@ If the user names a specific mode or protocol, follow that preference instead.
 ---
 
 ## Step 0 — Mode Detection (Always Run First)
+
+**Detect the target OS before running the shell checks below.** On Windows, use
+**Mode W — Native Windows** and read `references/windows-odbc.md` first. Windows
+uses Microsoft's ODBC Driver Manager, registry-backed DSNs and `.dll` drivers;
+do not install iODBC/unixODBC or edit Unix INI files to manage native Windows DSNs.
+WSL is a separate Linux ODBC environment: its DSNs do not configure Windows apps.
+The bundled Python and TypeScript REST bridges support macOS/Linux only.
+Do not assume www_sv's Unix INI-backed endpoints administer Windows registry DSNs.
+If the target is remote Windows, use an already authorized Windows PowerShell
+remote session or perform the native workflow on that host; do not offer the
+bundled REST bridges as a Windows backend.
+
+The following detection and Modes C/B/A apply to macOS/Linux targets.
 
 Run these checks in order and stop at the first match:
 
@@ -146,6 +162,15 @@ curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkver
 
 ---
 
+## Mode W — Native Windows
+
+Read [Windows ODBC workflow](references/windows-odbc.md) for discovery, User/System
+DSN scope, application/driver bitness, create/edit commands, GUI fallback, .NET
+connection tests and troubleshooting. Use native Windows PowerShell 5.1 with Wdac
+when available. A Linux/macOS client must execute these steps on the Windows target.
+
+---
+
 ## Mode B — REST Bridge (`odbc_rest_server.py`)
 
 Use when www_sv is not available and Claude is running remotely (sandbox / Linux). The target machine must be running `server/odbc_rest_server.py`.
@@ -184,6 +209,8 @@ curl http://127.0.0.1:8899/health
 ## Mode A — Local CLI (Fallback)
 
 Claude Code running directly on the machine with ODBC binaries installed.
+
+These CLI instructions apply to macOS/Linux. For Windows use Mode W.
 
 ### A0. OS Detection
 ```bash
@@ -278,7 +305,7 @@ Always post-process full IRI output with Python to apply CURIE substitutions bef
 |---|---|---|
 | www_sv not responding | Not started | Start binary or check port 8000 |
 | www_sv auth fails | Wrong admin password | Check `www_sv.ini` `[Users]` section |
-| `Data source name not found` | DSN not in `odbc.ini` | Add DSN via Mode C wizard or Edit tool |
+| `Data source name not found` | Missing DSN, wrong scope or architecture | Unix: check active INI; Windows: check User/System scope, service identity and bitness (Mode W) |
 | `Driver not found` | Driver path wrong | Check `.bundle` (macOS) / `.so` (Linux) path |
 | `[28000] Login failed` | Wrong UID/PWD | Correct credentials |
 | `[08001] Can't connect` | Host/port unreachable | Check server/broker is running |
@@ -311,12 +338,12 @@ When invoked:
 
 ⛔ **PRE-BUILD CHECK**: Before producing output, re-read the relevant workflow section above and re-read any checklists or verification gates defined in this skill. Confirm each checklist item before writing output. Build to pass — do not retro-fit. Apply the CLAUDE.md Anti-Drift Protocol: re-read spec section before build, gate-first validation, section-by-section delivery.
 
-1. Run Mode detection (Step 0) — check www_sv, then local ODBC, then ask for REST URL
+1. Detect target OS (Step 0): Windows → Mode W; macOS/Linux → check www_sv, local ODBC and REST availability
 2. If www_sv binary found but not running: **ask user** "www_sv is installed but not running — start it?" → start if yes
-3. Report detected mode, OS, available driver managers, config paths
+3. Report detected mode, OS, available driver managers, config paths; on Windows include application/driver/test-process architecture and DSN scope
 4. Obtain www_sv credentials if Mode C (session only — never written to disk)
 5. List all DSNs grouped by type — present as a table
-6. Ask what to do: **list**, **inspect**, **create**, **edit**, **test**, **broker admin**, or **troubleshoot**
+6. If the user has already requested an operation, proceed; otherwise ask what to do: **list**, **inspect**, **create**, **edit**, **test**, **broker admin**, or **troubleshoot**
 7. Execute using the selected mode throughout the session
 
 ---
@@ -325,6 +352,7 @@ When invoked:
 
 | File | Contents |
 |---|---|
+| `references/windows-odbc.md` | Native Windows discovery, registry scope, bitness, PowerShell create/edit/test and GUI fallback |
 | `references/www_sv-endpoints.md` | www_sv HTTP endpoints, auth, form parameters, start/stop |
 | `references/mt-dsn-parameters.md` | MT/VIRT/ULITE DSN parameters, 70+ server type templates, driver paths |
 | `references/odbc-error-codes.md` | SQLSTATE error codes and fixes |
@@ -340,4 +368,4 @@ When invoked:
 The `COMMAND_TEXT_ON_ERROR=OFF` safe setting applies only when the executable is OpenLink's native Virtuoso `isql` client; `OFF` is the supported spelling for internal value `0`. The unixODBC/iODBC `isql` and `iodbctest` commands in this skill do not use that Virtuoso client option. Identify the client before adding it.
 
 ## Version
-**2.0.0** — Enhanced with Mode C (www_sv Admin Assistant) as preferred execution mode. All DSN types supported (MT, Virtuoso, Unix Lite). Modes: C (www_sv) → B (REST bridge) → A (local CLI).
+**2.1.0** — Adds native Windows Mode W (Microsoft ODBC Driver Manager), architecture-aware PowerShell DSN management, .NET connection tests and explicit Unix-only REST bridge guards. macOS/Linux retain Modes C → B → A. Windows procedures are documentation-backed; live Windows execution has not been verified in this macOS authoring environment.

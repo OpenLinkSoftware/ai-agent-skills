@@ -47,7 +47,7 @@ def get_paths():
             "iodbc_config":  Path("/usr/local/iODBC/bin/iodbc-config"),
             "os":            "Darwin",
         }
-    else:  # Linux
+    elif system == "Linux":
         return {
             "system_dsn":    Path("/etc/odbc.ini"),
             "system_driver": Path("/etc/odbcinst.ini"),
@@ -60,6 +60,12 @@ def get_paths():
             "iodbc_config":  Path(shutil.which("iodbc-config") or ""),
             "os":            "Linux",
         }
+
+    raise SystemExit(
+        f"Unsupported platform: {system}. This REST bridge supports macOS/Linux only. "
+        "For Windows use native PowerShell Wdac and System.Data.Odbc; "
+        "see references/windows-odbc.md."
+    )
 
 PATHS = get_paths()
 
