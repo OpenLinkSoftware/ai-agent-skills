@@ -4,7 +4,7 @@ description: Execute SQL, SPARQL, SPASQL, SPARQL-FED, and GraphQL queries agains
 license: See LICENSE.txt
 ---
 
-# OpenLink Data Twingler (v2.0.93)
+# OpenLink Data Twingler (v2.0.94)
 
 Enhances LLM responses with RAG by routing user intent to the right query
 language and live endpoint. Covers SQL, SPARQL, SPASQL, SPARQL-FED, and
@@ -267,7 +267,7 @@ the session:
 
 | Probe outcome | Capability record | Consequence |
 |---|---|---|
-| `bif:knnSimilar` probe returns rows | `knn_similar = yes` | T9 and step 1b-A run here |
+| `bif:knnSimilar` probe returns rows | `knn_similar = yes` | T9 (RDF literals) and step 1b-A run here |
 | Probe returns no rows and no error | `knn_similar = unknown` | Report it; no T9 / 1b-A here |
 | Probe fails with `SP031` (free-text options on a plain pattern) | `knn_similar = no` | No T9 / 1b-A here |
 | `vvec:hasEmbedding` ASK true and one-row cosine call succeeds | `vvec_cosine = yes` | Step 1b-B (legacy) may run |
@@ -290,13 +290,19 @@ Rules:
 
 **Explicit requests.** For "vector search", "semantic search", or "hybrid
 search" requests, run the probe gate, then load T9 in
-`references/query-templates.md`. Use `bif:knnSimilar` on the object of a triple
-pattern, with `OPTION (SCORE ?sc)`. Raise `LIMIT` inside `OPTION` when a type or
-filter leaves too few rows: it caps the nearest literals before anything else
-applies. Do not use `bif:vector_search` unless the user names a vector index; it
-sees only resources enrolled in named indexes. For hybrid search, use T9's hybrid
-forms. These explicit requests route directly to T9 rather than the T5–T8
-discovery/checkpoint workflow.
+`references/query-templates.md` and choose the surface by where the text is stored:
+
+| The text is in | Use |
+|---|---|
+| RDF literals, in any graph (default) | `bif:knnSimilar` |
+| Resources enrolled in a SPARQL vector index | `bif:vector_search` |
+| A text column of a SQL table | `X_SIMILAR` / `VECTOR_DISTANCE` |
+
+With `bif:knnSimilar`, always bind the score (`OPTION (SCORE ?sc)`), and raise
+`LIMIT` inside `OPTION` when a type or filter leaves too few rows: it caps the
+nearest literals before anything else applies. If the server has several RDF literal
+indexes, name one. For hybrid search, use T9's hybrid forms. These explicit requests
+route directly to T9 rather than the T5–T8 discovery/checkpoint workflow.
 
 **Implicit natural-language questions.** When the target endpoint's probe
 passes, T5–T8 run vector discovery **alongside** keyword discovery and fuse the
@@ -992,14 +998,15 @@ Vector Capability Probe (once per endpoint) → Step 1a (bif:contains Keyword) �
     the remote endpoint URL and concrete SPARQL query; SPASQL prompts must bind
     the `sql` string. Never rely on the backend to infer these required
     parameters from only the natural-language message.
-20. **Vector capability probe rule** — Never run a vector query (T9, 1b-A,
+20. **Vector capability probe rule** — Never run a vector query (T9 on RDF literals, 1b-A,
     1b-B, or a vector variant retry) against an endpoint that has not passed
     the Vector Capability Probe in this session. Never infer support from an
     endpoint's name, the Known Vector Support hint, or an empty T10 result.
     When the probe fails, say so and offer the `Vector Search Endpoint`;
-    never present keyword-only results as vector or semantic search. Vector
-    search means `bif:knnSimilar`; never conclude that content is not indexed
-    from `bif:vector_search` results.
+    never present keyword-only results as vector or semantic search. The
+    probe covers the RDF literal index (`bif:knnSimilar`), the default surface.
+    Each surface finds only what its own index holds, so never conclude from
+    one that content is not searchable on another.
 21. **Rank-fusion rule** — Combine keyword and vector results, or vector results
     from indexes with different embedding models, by rank, never by raw
     score, using vector-corroborated fusion (step 1c): a keyword hit is boosted

@@ -451,6 +451,8 @@ error**, which looks like support (observed on URIBurner, 2026-12-07).
 |---|---|
 | One or more rows | `knn_similar = yes` |
 | `SP031` "Free-text options can be specified only for triple patterns with special predicates", or an `SP030` syntax error in the `OPTION` clause | `knn_similar = no` |
+| `VEC96` (several RDF literal indexes) | `knn_similar = yes`, but every search must name an index; ask which |
+| `VEC95` (no RDF literal index) | `knn_similar = no` |
 | Empty result | `knn_similar = unknown`: the predicate compiles, but nothing readable is indexed. Report it |
 | Timeout, TLS or network failure | `knn_similar = unknown`: report it; do not record `no` |
 
@@ -552,10 +554,25 @@ LIMIT 50
 **Trigger:** "Vector search for {X}", "Semantic search for {X}",
 "Hybrid search for {X}"
 
-**Prerequisite:** the endpoint passed VP Probe 1 in this session. If not, say
-so and offer `https://vec.demo.openlinksw.com/sparql`.
+**Prerequisite (RDF literal index):** the endpoint passed VP Probe 1 in this
+session. If not, say so and offer `https://vec.demo.openlinksw.com/sparql`. VP tests the RDF literal
+index only; the other two surfaces report their own errors (below).
 
-### Vector search
+### Choose the surface
+
+Virtuoso has three kinds of vector index. Choose by where the text is stored:
+
+| The text is in | Surface | Query with | Returns |
+|---|---|---|---|
+| RDF literals, in any graph (**default**) | RDF literal index | `bif:knnSimilar` (SPARQL), `knnSimilar (O, …)` (SQL) | Triples whose object matches |
+| RDF resources enrolled in a SPARQL vector index | SPARQL vector index | `bif:vector_search` | The enrolled subjects |
+| A text column of a SQL table | SQL vector index | `X_SIMILAR`, `VECTOR_DISTANCE` | Table rows |
+
+A surface finds only what its own index holds, so no result on one surface says
+nothing about the others. Name the surface when reporting results. Overview:
+[Virtuoso vector index](https://www.openlinksw.com/virtuoso/docs/vector-index/).
+
+### RDF literal index — `bif:knnSimilar` (default)
 
 ```sparql
 SELECT DISTINCT ?s ?o ?sc
@@ -587,6 +604,32 @@ Facts verified live on vec.demo.openlinksw.com (2026-12-07):
 - **Not with `bif:contains` on the same variable in one group:** `SP031`. Use
   hybrid form A or B below.
 
+**Naming the index.** If a server has more than one RDF literal index, every search
+must name one: `OPTION (INDEX <{IndexName}>, SCORE ?sc)`. Unnamed, it fails with
+`VEC96`. SPARQL vector indexes do not count towards this. `VEC95` means there is
+no RDF literal index, or none with that name.
+
+**Troubleshooting** (documented known issues, neither reproduced on vec.demo on
+2026-12-07):
+
+- *Inside `OPTIONAL`*, binding the score can fail to compile (`SQ200`). Move
+  `bif:knnSimilar` to the required part of the pattern.
+- *The same score on every row* of a joined query: put
+  `DEFINE sql:select-option "loop"` first.
+
+**From SQL**, `knnSimilar` is a condition on column `O` of `DB.DBA.RDF_QUAD`:
+
+```sql
+SELECT TOP 20 id_to_iri (S) AS s, SIMILARITY
+  FROM DB.DBA.RDF_QUAD
+ WHERE G = iri_to_id ('{G}')
+   AND knnSimilar (O, 'What is the chasm trap?')
+ ORDER BY SIMILARITY DESC
+```
+
+Optional third and fourth arguments are the index name and k. Reference:
+[Vector search over RDF literals](https://www.openlinksw.com/virtuoso/docs/vector-index/knn-similar/).
+
 ### Hybrid search — two forms
 
 **Form A — fused union (default; widens recall).** Run T9 and the keyword
@@ -613,28 +656,68 @@ before the filter, so raise the inner `LIMIT` if too few rows survive. If the
 required words are missing, elicit them first. Name the form used when
 reporting results.
 
-### Named-index search with `bif:vector_search` (only when the user names an index)
+### SPARQL vector index — `bif:vector_search`
 
-`bif:vector_search` is a different mechanism: it searches only the resources
-enrolled in named vector indexes. **It is not the default and must not be used to
-decide whether content is vector-searchable.** On vec.demo, `INDEX *` returned only
-Virtuoso documentation, OpenLink FAQs and DBpedia, and nothing from documents that `bif:knnSimilar` ranked first (2026-12-07). Use it only when the
-user asks for a named index:
+Use when the user asks for a SPARQL vector index, names one, or wants content known
+to be enrolled in one. It returns the enrolled subjects.
 
 ```sparql
 SELECT ?doc ?score
 WHERE {
   ?doc bif:vector_search "reset customer password"
-    option (INDEX <{IndexIRI}>, score ?score, LIMIT 10, ef_search 100) .
+    option (INDEX *, ranking relevance, score ?score, LIMIT 10, ef_search 100) .
 }
-ORDER BY DESC(?score)
 ```
 
-Use an index IRI from T10 or the user; a graph IRI is not an index IRI, and an
-inactive or unknown one fails with `VEC53`. Several indexes go in one
-parenthesised list. Indexes with different embedding models cannot share
-`ranking raw` or a score limit (`VEC68`); use `ranking relevance`. See the
-[Virtuoso vector index API reference](https://www.openlinksw.com/virtuoso/docs/vector-index/api-reference/).
+| Scope | `INDEX` option |
+|---|---|
+| Every active index the caller may read | `INDEX *` (bare, never quoted) |
+| One index | `INDEX <{IndexIRI}>`, without `ranking`; add `ORDER BY DESC(?score)`, since rows are not returned sorted |
+| Several indexes | `INDEX (<{IndexIRI1}>, <{IndexIRI2}>)`, one parenthesised list |
+
+- **Only enrolled resources are found.** Naming a graph with `FROM` or `GRAPH`
+  narrows the results; it does not add a graph to an index. On vec.demo, blog posts
+  in no SPARQL vector index returned 0 rows with their graph named, while
+  `bif:knnSimilar` ranked them first (2026-12-07).
+- **An index IRI is not a graph IRI.** Take it from T10 or the user. An unknown or
+  inactive one fails with `VEC53`; omitting `INDEX` when several are active fails
+  with `VEC59`.
+- **Mixed embedding models:** `ranking raw`, `score_limit` and `distance_limit`
+  need indexes that share a model and metric, or they fail with `VEC68`. Use
+  `ranking relevance`, the default for `INDEX *`, and keep its row order.
+- **Keep `ef_search` at or above `LIMIT`** (`VEC56`).
+- **Do not name the score or distance variable `?s`:** it receives the subject.
+
+Reference: [SPARQL vector index](https://www.openlinksw.com/virtuoso/docs/vector-index/howto-sparql-vector-index/).
+
+### SQL vector index — `X_SIMILAR` and `VECTOR_DISTANCE`
+
+Use for "semantic search" over a relational table. The text column needs a vector
+index, and the account needs `SELECT` on the table and read access to the model
+registry (the `SPARQL_SELECT` role gives the latter; without it, `SQ033`). Run it
+through the SQL routes in `protocol-routing.md`.
+
+```sql
+SELECT TOP 10 {key}, {text_column},
+       X_SIMILAR ({text_column}, 'reset my password') AS score
+  FROM {Catalog.Owner.Table}
+ ORDER BY VECTOR_DISTANCE ({text_column}, 'reset my password')
+```
+
+- `X_SIMILAR` is a similarity from 0 to 1 (higher is closer); `VECTOR_DISTANCE` is
+  a distance (lower is closer).
+- **Write the search text into the statement as a literal**, with single quotes
+  doubled. Text passed as a bound parameter is not embedded and fails with `VEC33`.
+- For better recall, pass k as `X_SIMILAR`'s third argument, well above the row
+  count wanted. With neither `TOP` nor k, every row is scored exactly, which is slow
+  on a large table.
+- **Precomputed vectors:** an index without an embedding model rejects text with
+  `VEC88`. Embed the text with the model that produced the stored vectors and pass
+  the result: `X_SIMILAR ({vector_column}, DB.DBA.ONNX_EMBED_TEXT_FOR_MODEL ('{model}', '{text}'), 10)`.
+
+The SQL examples here follow the documentation and have not been run against a live
+server. Reference:
+[SQL vector index](https://www.openlinksw.com/virtuoso/docs/vector-index/howto-sql-vector-index/).
 
 ---
 
