@@ -4,7 +4,7 @@ description: Execute SQL, SPARQL, SPASQL, SPARQL-FED, and GraphQL queries agains
 license: See LICENSE.txt
 ---
 
-# OpenLink Data Twingler (v2.0.95)
+# OpenLink Data Twingler (v2.0.96)
 
 Enhances LLM responses with RAG by routing user intent to the right query
 language and live endpoint. Covers SQL, SPARQL, SPASQL, SPARQL-FED, and
