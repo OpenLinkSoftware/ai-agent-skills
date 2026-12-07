@@ -2314,6 +2314,71 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_HTML_SHELL (IN kicker VARCHAR, IN body
 -- Either mode skips silently (returns a status string, does not signal)
 -- when there is nothing new, so the scheduled job can fire on a fixed
 -- interval without emailing anything empty.
+-- ==========================================================================
+-- Publish date of a post. A post's file time changes whenever the file is
+-- re-uploaded, so ordering by it moved old posts to the top after a maintenance
+-- edit (URIBurner, 2026-12-07). The date is now recorded once, by path, and
+-- kept across re-uploads. Order of precedence:
+--   1. the post's DAV property weblog:datePublished (set it to correct a date)
+--   2. the date recorded in DB.DBA.WEBLOG_POST_DATE
+--   3. first sight: <meta property="article:published_time">, else file time
+-- schema:datePublished is deliberately NOT read: in generated pages it often
+-- describes the source article, not the post. Do not empty this table.
+-- ==========================================================================
+CREATE PROCEDURE DB.DBA.TMP_WEBLOG_DATE_TABLE ()
+{
+  DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; };
+  exec ('CREATE TABLE DB.DBA.WEBLOG_POST_DATE (WPD_PATH VARCHAR NOT NULL, WPD_PUBLISHED DATETIME, PRIMARY KEY (WPD_PATH))');
+}
+;
+DB.DBA.TMP_WEBLOG_DATE_TABLE ();
+DROP PROCEDURE DB.DBA.TMP_WEBLOG_DATE_TABLE;
+
+CREATE PROCEDURE DB.DBA.WEBLOG_DATE_PARSE (IN s VARCHAR)
+{
+  declare exit handler for sqlstate '*' { return null; };
+  if (s is null) return null;
+  s := replace (trim (s), 'T', ' ');
+  if (length (s) < 10) return null;
+  if (length (s) > 19) s := subseq (s, 0, 19);
+  if (length (s) = 16) s := concat (s, ':00');
+  if (length (s) <> 19) s := subseq (s, 0, 10);
+  return stringdate (s);
+}
+;
+
+CREATE PROCEDURE DB.DBA.WEBLOG_POST_DATE (IN full_path VARCHAR, IN rid INTEGER, IN rmod DATETIME)
+{
+  declare d, rows any;
+  declare st, msg, head, v varchar;
+  declare exit handler for sqlstate '*' { return rmod; };
+  for (select PROP_VALUE as _v from WS.WS.SYS_DAV_PROP
+        where PROP_PARENT_ID = rid and PROP_TYPE = 'R' and PROP_NAME = 'weblog:datePublished') do
+  {
+    d := DB.DBA.WEBLOG_DATE_PARSE (cast (_v as varchar));
+    if (d is not null) return d;
+  }
+  -- exec (), as for the caches: no compile-time dependency on the table.
+  st := '00000';
+  rows := null;
+  exec ('select WPD_PUBLISHED from DB.DBA.WEBLOG_POST_DATE where WPD_PATH = ?', st, msg, vector (full_path), 1, null, rows);
+  if (st = '00000' and rows is not null and length (rows) > 0)
+    return rows[0][0];
+  head := '';
+  for (select RES_CONTENT as _c from WS.WS.SYS_DAV_RES where RES_ID = rid) do
+    head := blob_to_string (subseq (_c, 0, case when length (_c) > 200000 then 200000 else length (_c) end));
+  d := null;
+  v := regexp_substr ('(?i)property=["'']article:published_time["''][[:space:]]+content=["'']([0-9T: -]+)', head, 1);
+  if (v is not null)
+    d := DB.DBA.WEBLOG_DATE_PARSE (v);
+  if (d is null or d > now ())
+    d := rmod;
+  st := '00000';
+  exec ('insert soft DB.DBA.WEBLOG_POST_DATE (WPD_PATH, WPD_PUBLISHED) values (?, ?)', st, msg, vector (full_path, d));
+  return d;
+}
+;
+
 CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SEND_DIGEST (IN dav_collection VARCHAR)
 {
   declare coll, mode, content_mode, from_addr, from_name, public_route, base_url, smtp_server VARCHAR;
@@ -2342,7 +2407,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SEND_DIGEST (IN dav_collection VARCHAR
   -- Oldest first, so "immediate" mode's separate emails arrive in
   -- publication order rather than newest-first.
   posts := vector ();
-  for (select RES_NAME as _name, RES_MOD_TIME as _mod
+  for (select RES_NAME as _name, RES_MOD_TIME as _mod, RES_ID as _id
          from WS.WS.SYS_DAV_RES
         -- Only HTML posts directly in the weblog folder: not files in a
         -- post's asset subfolders (catalog-v1.html, DATA.md and site.html
@@ -2353,10 +2418,23 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_SEND_DIGEST (IN dav_collection VARCHAR
           and RES_NAME not like '._%'
           and RES_NAME <> 'index.vsp'
           and RES_NAME <> 'dashboard.html'
-          and RES_MOD_TIME > since_ts
-        order by RES_MOD_TIME asc) do
+          ) do
   {
-    posts := vector_concat (posts, vector (vector (_name, _mod)));
+    -- "New" means published since the last send, not merely re-uploaded.
+    declare pub datetime;
+    pub := DB.DBA.WEBLOG_POST_DATE (coll || _name, _id, _mod);
+    if (pub > since_ts)
+      posts := vector_concat (posts, vector (concat (datestring (pub), '|', _name), vector (_name, pub)));
+  }
+  -- posts holds (sort key, row) pairs: sort oldest first, then keep the rows.
+  {
+    declare by_date any;
+    declare k int;
+    gvector_sort (posts, 2, 0, 1);
+    by_date := make_array (length (posts) / 2, 'any');
+    for (k := 0; k < length (by_date); k := k + 1)
+      by_date[k] := posts[k * 2 + 1];
+    posts := by_date;
   }
   item_count := length (posts);
 
@@ -2846,7 +2924,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DASHBOARD_ANALYTICS_HTML (IN dav_collection VARCH
     stem := subseq (_name, 0, dpos);
     ext := lower (subseq (_name, dpos + 1));
     if (ext = 'html') dict_put (html_stems, stem, 1);
-    post_rows := vector_concat (post_rows, vector (vector (_mod, _id, ext, stem)));
+    post_rows := vector_concat (post_rows, vector (vector (DB.DBA.WEBLOG_POST_DATE (coll || _name, _id, _mod), _id, ext, stem)));
   }
   categories := dict_new (61);
   total_posts := 0;
