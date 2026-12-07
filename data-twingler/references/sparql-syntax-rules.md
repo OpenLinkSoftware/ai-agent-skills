@@ -90,6 +90,20 @@ bif:contains(?name, 'multi-agent coordination')
 to a `bif:contains` expression, extract the key substantive terms and join
 them with `AND`. Drop stop words ("what", "does", "mean", "here", etc.).
 
+### bif:knnSimilar (vector similarity)
+
+`bif:knnSimilar` is used like `bif:contains`, on the object of a triple pattern,
+but takes **natural language** in quotes:
+
+```sparql
+?s ?p ?o .
+?o bif:knnSimilar "What is the chasm trap?" OPTION (SCORE ?sc)
+```
+
+Do not combine it with `bif:contains` on the same variable in one group
+(`SP031`). Always include `OPTION (SCORE ?sc)`: an endpoint without vector support
+then fails visibly, instead of returning 0 rows. See T9 in `query-templates.md`.
+
 ---
 
 ## 4. FILTER Placement
