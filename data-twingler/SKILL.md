@@ -4,7 +4,7 @@ description: Execute SQL, SPARQL, SPASQL, SPARQL-FED, and GraphQL queries agains
 license: See LICENSE.txt
 ---
 
-# OpenLink Data Twingler (v2.0.94)
+# OpenLink Data Twingler (v2.0.95)
 
 Enhances LLM responses with RAG by routing user intent to the right query
 language and live endpoint. Covers SQL, SPARQL, SPASQL, SPARQL-FED, and
@@ -1006,7 +1006,8 @@ Vector Capability Probe (once per endpoint) → Step 1a (bif:contains Keyword) �
     never present keyword-only results as vector or semantic search. The
     probe covers the RDF literal index (`bif:knnSimilar`), the default surface.
     Each surface finds only what its own index holds, so never conclude from
-    one that content is not searchable on another.
+    one that content is not searchable on another. When `bif:knnSimilar` finds
+    content and `bif:vector_search` does not, explain it with T9's comparison.
 21. **Rank-fusion rule** — Combine keyword and vector results, or vector results
     from indexes with different embedding models, by rank, never by raw
     score, using vector-corroborated fusion (step 1c): a keyword hit is boosted

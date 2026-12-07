@@ -688,6 +688,49 @@ WHERE {
 - **Keep `ef_search` at or above `LIMIT`** (`VEC56`).
 - **Do not name the score or distance variable `?s`:** it receives the subject.
 
+#### When `bif:knnSimilar` finds content and `bif:vector_search` does not
+
+The two predicates use separate indexes, and the content is in only one of them:
+
+| | `bif:knnSimilar` | `bif:vector_search` |
+|---|---|---|
+| Index | RDF literal index | SPARQL vector index |
+| Holds | String literals in all graphs | Only the resources chosen when it was created |
+| A dba sets it up | Once for the server: `DB.DBA.RDF_OBJ_VEC_INDEX_CREATE` | For each selection: `CREATE VECTOR INDEX`, then `REFRESH VECTOR INDEX` |
+| New text is searchable | After the literal log is drained or the index refreshed | After a refresh, or a queue drain if created with `maintenance = 'async'` |
+
+On vec.demo (2026-12-07), an RDF literal index covered the blog posts. The six
+active SPARQL vector indexes returned only Virtuoso documentation, OpenLink FAQs
+and DBpedia.
+
+**What is missing** is a SPARQL vector index that includes the content. Report that,
+and use `bif:knnSimilar`, which needs no change on the server. If the user wants
+`bif:vector_search`, give them these statements for a dba to run. Never run them
+unasked: they change the server.
+
+```sql
+SPARQL DEFINE input:storage ""
+PREFIX schema: <http://schema.org/>
+CREATE VECTOR INDEX <{IndexIRI}>
+  KEY ?doc EMBEDDING ?text
+  FROM <{G1}>
+  FROM <{G2}>
+  WHERE { ?doc schema:name ?text }
+  USING MODEL '{model}'
+  WITH (dimensions = {dimensions}, distance = 'cosine');
+```
+
+```sql
+SPARQL DEFINE input:storage ""
+REFRESH VECTOR INDEX <{IndexIRI}>;
+```
+
+A new index is empty until it is refreshed. `{model}` is one registered on the
+server, such as `granite-384-local` with 384 dimensions. The `EMBEDDING` variable
+decides what can match: this example embeds names only, so a prompt that resembles
+an answer's text but not its question will not match. These statements follow the
+documentation and have not been run.
+
 Reference: [SPARQL vector index](https://www.openlinksw.com/virtuoso/docs/vector-index/howto-sparql-vector-index/).
 
 ### SQL vector index — `X_SIMILAR` and `VECTOR_DISTANCE`
