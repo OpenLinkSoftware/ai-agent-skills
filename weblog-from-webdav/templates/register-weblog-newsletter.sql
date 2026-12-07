@@ -120,9 +120,15 @@ CREATE PROCEDURE DB.DBA.WEBLOG_NEWSLETTER_RESOLVE_SMTP (IN dav_collection VARCHA
   smtp_server := DB.DBA.WEBLOG_DAV_GET_COLLECTION_PROP (dav_collection, 'weblog:newsletterSmtpServer', '');
   if (smtp_server is not null and trim (smtp_server) <> '')
     return trim (smtp_server);
-  if ((select max (WS_USE_DEFAULT_SMTP) from WA_SETTINGS) = 1 or (select max (WS_SMTP) from WA_SETTINGS) is null)
-    return cfg_item_value (virtuoso_ini_path (), 'HTTPServer', 'DefaultMailServer');
-  return (select max (WS_SMTP) from WA_SETTINGS);
+  -- WA_SETTINGS exists only where the ODS / WA packages are installed, so it is
+  -- read through exec (): a server without it falls back to the ini setting.
+  declare st, msg, meta, rows any;
+  st := '00000';
+  rows := null;
+  exec ('select max (WS_USE_DEFAULT_SMTP), max (WS_SMTP) from DB.DBA.WA_SETTINGS', st, msg, vector (), 10, meta, rows);
+  if (st = '00000' and rows is not null and length (rows) > 0 and rows[0][1] is not null and coalesce (rows[0][0], 0) <> 1)
+    return rows[0][1];
+  return cfg_item_value (virtuoso_ini_path (), 'HTTPServer', 'DefaultMailServer');
 }
 ;
 

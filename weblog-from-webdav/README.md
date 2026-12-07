@@ -135,6 +135,7 @@ weblog-from-webdav/
 │   ├── register-weblog-newsletter.sql    # Newsletter, email messages, dashboard
 │   ├── register-weblog-pinning-tool.sql  # Agent-facing post pinning
 │   ├── register-category-refresh-scheduler.sql  # Content-derived categories
+│   ├── import-posts-from-weblog.sql      # Copy posts and referenced files from another weblog
 │   ├── deploy-weblog-opl-site.sql        # Legacy fixed, single-site OpenLink-themed deploy
 │   └── deploy-weblog-opl-site-facet.sql  # ...same, with facet support
 ├── references/                           # Deep-dive contracts (skins, facets, VSP internals)
