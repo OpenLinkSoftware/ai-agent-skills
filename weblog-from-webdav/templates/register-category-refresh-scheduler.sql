@@ -19,6 +19,8 @@ CREATE PROCEDURE DB.DBA.TMP_WEBLOG_CATEGORY_REFRESH_DROP ()
   { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_NORM'); }
   { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_TERM_COUNT'); }
   { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_STRIP_BLOCKS'); }
+  { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_OPEN_AT_END'); }
+  { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_SOURCE_TEXT'); }
   { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_GENERIC_SIGNALS'); }
   { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_ALIASES'); }
   { DECLARE EXIT HANDLER FOR SQLSTATE '*' { ; }; exec ('DROP PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_RENAMES'); }
@@ -95,6 +97,145 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_STRIP_BLOCKS (IN lower_html LONG VAR
       RETURN string_output_string (out_ses);
     pos := end_pos + length (close_pat);
   }
+}
+;
+
+-- Where in lower-cased HTML a <tag ...> block opens that has no closing
+-- tag after it (the same scan as WEBLOG_DAV_CATEGORY_STRIP_BLOCKS), or 0.
+-- Tells WEBLOG_DAV_CATEGORY_SOURCE_TEXT that a piece ends inside a block.
+CREATE PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_OPEN_AT_END (IN lower_html LONG VARCHAR, IN tag VARCHAR)
+{
+  DECLARE open_pat, close_pat VARCHAR;
+  DECLARE pos, start_pos, end_pos, next_char INTEGER;
+  open_pat := concat ('<', tag);
+  close_pat := concat ('</', tag, '>');
+  pos := 1;
+  WHILE (1)
+  {
+    start_pos := locate (open_pat, lower_html, pos);
+    WHILE (start_pos > 0)
+    {
+      next_char := case when start_pos + length (open_pat) <= length (lower_html)
+                        then lower_html[start_pos - 1 + length (open_pat)] else 62 end;
+      IF (next_char = 62 OR next_char = 32 OR next_char = 9 OR next_char = 10 OR next_char = 13 OR next_char = 47)
+        GOTO open_found;
+      start_pos := locate (open_pat, lower_html, start_pos + 1);
+    }
+    open_found:
+    IF (start_pos = 0)
+      RETURN 0;
+    end_pos := locate (close_pat, lower_html, start_pos);
+    IF (end_pos = 0)
+      RETURN start_pos;
+    pos := end_pos + length (close_pat);
+  }
+}
+;
+
+-- A post's content as text for WEBLOG_DAV_INFER_CATEGORIES. blob_to_string
+-- refuses anything past about 10 MB (SR072), and generated pages can carry
+-- tens of MB of inline script (a 22 MB URIBurner post holds 40 KB of
+-- visible text). Up to 8 MB the whole content is returned, as before.
+-- A larger post is read in 2 MB pieces: each piece is cut at a tag or word
+-- boundary (the rest carried into the next piece), head, script, style,
+-- footer, pre and code blocks are dropped -- one that runs past the end of
+-- a piece is skipped up to its closing tag in the following pieces -- and
+-- the visible text is kept, up to 4 MB. The result is a small document with
+-- the post's title, meta description and first <h1> in its <head> (so the
+-- body is not counted twice) and that text as its body, which the
+-- inference rules read exactly as they read the original page.
+CREATE PROCEDURE DB.DBA.WEBLOG_DAV_CATEGORY_SOURCE_TEXT (IN content ANY)
+{
+  DECLARE total, read_pos, piece_len, cut, lt_pos, gt_pos, sp_pos, i, first_open, hit_pos, text_len INTEGER;
+  DECLARE s, lc, carry, skip_tag, title, descr, h1, close_pat VARCHAR;
+  DECLARE text_ses, tags ANY;
+  IF (content IS NULL)
+    RETURN '';
+  total := length (content);
+  IF (total <= 8000000)
+    RETURN blob_to_string (content);
+
+  piece_len := 2000000;
+  tags := vector ('head', 'script', 'style', 'footer', 'pre', 'code');
+  text_ses := string_output ();
+  text_len := 0;
+  carry := '';
+  skip_tag := NULL;
+  title := NULL; descr := NULL; h1 := NULL;
+  read_pos := 0;
+  WHILE (read_pos < total AND text_len < 4000000)
+  {
+    s := concat (carry, blob_to_string (subseq (content, read_pos,
+           case when read_pos + piece_len < total then read_pos + piece_len else total end)));
+    read_pos := read_pos + piece_len;
+    carry := '';
+    IF (read_pos < total)
+    {
+      -- Cut where no tag or word is split: before a '<' whose tag is not
+      -- closed yet, else after the last '>' or whitespace.
+      lt_pos := strrchr (s, '<');
+      gt_pos := strrchr (s, '>');
+      IF (lt_pos IS NOT NULL AND (gt_pos IS NULL OR lt_pos > gt_pos))
+        cut := lt_pos;
+      ELSE
+      {
+        cut := coalesce (gt_pos, -1) + 1;
+        sp_pos := coalesce (strrchr (s, ' '), -1);
+        IF (sp_pos + 1 > cut) cut := sp_pos + 1;
+        sp_pos := coalesce (strrchr (s, chr (10)), -1);
+        IF (sp_pos + 1 > cut) cut := sp_pos + 1;
+      }
+      IF (cut > 0)
+      {
+        carry := subseq (s, cut);
+        s := subseq (s, 0, cut);
+      }
+    }
+
+    IF (title IS NULL)
+      title := regexp_substr ('(?is)<title[^>]*>(.*?)</title>', s, 1);
+    IF (descr IS NULL)
+      descr := regexp_substr ('(?is)<meta[^>]+name=["'']description["''][^>]*content=["'']([^"'']*)', s, 1);
+    IF (h1 IS NULL)
+      h1 := regexp_substr ('(?is)<h1[^>]*>(.*?)</h1>', s, 1);
+
+    lc := lower (s);
+    s := NULL;
+    IF (skip_tag IS NOT NULL)
+    {
+      close_pat := concat ('</', skip_tag, '>');
+      hit_pos := locate (close_pat, lc, 1);
+      IF (hit_pos = 0)
+        lc := '';
+      ELSE
+      {
+        lc := subseq (lc, hit_pos - 1 + length (close_pat));
+        skip_tag := NULL;
+      }
+    }
+    IF (lc <> '')
+    {
+      -- The block opened earliest and never closed encloses the rest.
+      first_open := 0;
+      FOR (i := 0; i < length (tags); i := i + 1)
+      {
+        hit_pos := DB.DBA.WEBLOG_DAV_CATEGORY_OPEN_AT_END (lc, tags[i]);
+        IF (hit_pos > 0 AND (first_open = 0 OR hit_pos < first_open))
+        {
+          first_open := hit_pos;
+          skip_tag := tags[i];
+        }
+      }
+      FOR (i := 0; i < length (tags); i := i + 1)
+        lc := DB.DBA.WEBLOG_DAV_CATEGORY_STRIP_BLOCKS (lc, tags[i]);
+      lc := DB.DBA.WEBLOG_DAV_CATEGORY_NORM (lc);
+      http (lc, text_ses);
+      text_len := text_len + length (lc);
+    }
+  }
+  RETURN concat ('<html><head><title>', coalesce (title, ''), '</title><meta name="description" content="',
+    replace (replace (coalesce (descr, ''), '"', ' '), '''', ' '), '"><h1>', coalesce (h1, ''),
+    '</h1></head><body>', string_output_string (text_ses), '</body></html>');
 }
 ;
 
@@ -464,8 +605,22 @@ CREATE PROCEDURE DB.DBA.WEBLOG_DAV_REFRESH_CATEGORIES
     }
     ELSE
     {
-      categories := DB.DBA.WEBLOG_DAV_INFER_CATEGORIES (blob_to_string (_content), profile);
-      categories := DB.DBA.WEBLOG_DAV_APPLY_CATEGORY_ALIASES (categories, active_aliases);
+      -- Read through WEBLOG_DAV_CATEGORY_SOURCE_TEXT, which takes a large post
+      -- in 2 MB pieces: blob_to_string refuses anything past ~10 MB (SR072),
+      -- and one 22 MB post made every run fail and roll back, so no post
+      -- added after it was ever tagged (URIBurner, 2026-12-04: 31 posts). Any
+      -- other failure on one post is counted and the run goes on to the next.
+      categories := null;
+      {
+        DECLARE EXIT HANDLER FOR SQLSTATE '*' { categories := null; };
+        categories := DB.DBA.WEBLOG_DAV_INFER_CATEGORIES (DB.DBA.WEBLOG_DAV_CATEGORY_SOURCE_TEXT (_content), profile);
+        categories := DB.DBA.WEBLOG_DAV_APPLY_CATEGORY_ALIASES (categories, active_aliases);
+      }
+      IF (categories IS NULL)
+      {
+        failed := failed + 1;
+        GOTO next_resource;
+      }
       IF (categories = existing_text)
       {
         skipped := skipped + 1;
