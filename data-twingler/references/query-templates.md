@@ -627,8 +627,51 @@ SELECT TOP 20 id_to_iri (S) AS s, SIMILARITY
  ORDER BY SIMILARITY DESC
 ```
 
-Optional third and fourth arguments are the index name and k. Reference:
-[Vector search over RDF literals](https://www.openlinksw.com/virtuoso/docs/vector-index/knn-similar/).
+Optional third and fourth arguments are the index name and k.
+
+#### Worked example: set up, refresh and search
+
+Only the search is needed where an RDF literal index already exists, as on vec.demo.
+
+**1. Create the index** (a dba, once per server). It names no graphs, because it
+covers the string literals in all of them. Unlike `CREATE VECTOR INDEX`, it also
+fills the index:
+
+```sql
+DB.DBA.RDF_OBJ_VEC_INDEX_CREATE ('{IndexName}', '{model}');
+```
+
+**2. Refresh it** (a dba) after text has been added:
+
+```sql
+SELECT DB.DBA.RDF_OBJ_VEC_INDEX_REFRESH ('{IndexName}');
+```
+
+**3. Search it** (anyone). The graphs go in the query:
+
+```sparql
+SELECT DISTINCT ?s ?o ?sc
+FROM <http://vec.demo.openlinksw.com/DAV/home/kidehen/blog2/bts-ossie-flights-virtuoso-demo-gpt-6-1.ttl>
+FROM <http://vec.demo.openlinksw.com/DAV/home/kidehen/blog2/tabular-editor-ontology-vs-voice-meshup-claude_sonnet_5_5-1.ttl>
+FROM <http://vec.demo.openlinksw.com/DAV/home/kidehen/blog2/databricks-composable-metrics-vs-voice-meshup-claude_opus_5_5-1.ttl>
+WHERE {
+  ?s ?p ?o .
+  ?o bif:knnSimilar "What goes wrong when joining two fact tables inflates totals?"
+     OPTION (SCORE ?sc, LIMIT 500) .
+}
+ORDER BY DESC (?sc)
+LIMIT 5
+```
+
+On vec.demo (2026-12-07) the top result is the answer to "What is the chasm trap?",
+at 0.898, though the prompt does not mention a chasm or a trap.
+
+**Never run step 1 or 2 unasked:** they change the server. Do not create a second RDF
+literal index where one exists, vec.demo included: every `bif:knnSimilar` query that
+does not name an index would then fail with `VEC96`. Steps 1 and 2 follow the
+documentation and have not been run.
+
+Reference: [Vector search over RDF literals](https://www.openlinksw.com/virtuoso/docs/vector-index/knn-similar/).
 
 ### Hybrid search — two forms
 
