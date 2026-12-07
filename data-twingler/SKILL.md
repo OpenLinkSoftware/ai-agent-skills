@@ -4,7 +4,7 @@ description: Execute SQL, SPARQL, SPASQL, SPARQL-FED, and GraphQL queries agains
 license: See LICENSE.txt
 ---
 
-# OpenLink Data Twingler (v2.0.89)
+# OpenLink Data Twingler (v2.0.93)
 
 Enhances LLM responses with RAG by routing user intent to the right query
 language and live endpoint. Covers SQL, SPARQL, SPASQL, SPARQL-FED, and
@@ -34,12 +34,13 @@ GraphQL — all driven by natural language, no imperative programming required.
 | Vector Similarity Threshold (Local) | 0.75 (only when a real embedding model is available; see Local RDF Similarity Matching) |
 | Vector Candidate Types | `schema:Question`, `schema:DefinedTerm`, `schema:HowTo`, `schema:HowToStep`, `skos:Concept` |
 | Vector Capability Probe | **Required** before any vector step on an endpoint; result cached per endpoint for the session (see Vector Capability Probe Gate) |
-| Vector Search Endpoint | `https://vec.demo.openlinksw.com/sparql` — full `bif:vector_search` support; offered when the target endpoint fails the probe |
-| Known Vector Support (2026-11-15) | `vec.demo.openlinksw.com`: full `bif:vector_search`. `demo.openlinksw.com`: partial — `vvec:hasEmbedding` data present, `bif:vector_search` not compiled, `vvec_cosine_similarity_openai` needs an authenticated account (SR186). `linkeddata.uriburner.com`: none. Always re-probe; this row is a hint, not a substitute |
+| Vector Search Endpoint | `https://vec.demo.openlinksw.com/sparql` — supports `bif:knnSimilar`; offered when the target endpoint fails the probe |
+| Known Vector Support (2026-12-07) | `vec.demo.openlinksw.com`: `bif:knnSimilar`. `demo.openlinksw.com`: no `bif:knnSimilar`; legacy cosine needs an authenticated account (SR186). `linkeddata.uriburner.com`: none. Always re-probe; this row is a hint, not a substitute |
 | Server-Side Vector Similarity Threshold | 0.5 (legacy `vvec_cosine_similarity_openai` path only) |
-| Vector Discovery Candidates (k) | 20 per search, `ef_search` 100 |
+| Vector Discovery Candidates | 20 entities per search |
+| Vector Literal Pool | 500 nearest literals (`LIMIT` inside `bif:knnSimilar`'s `OPTION`; the server default is 100) |
 | Rank Fusion | Vector-corroborated Reciprocal Rank Fusion, constant `k = 60` (see step 1c) |
-| Vector Fusion Window | Vector ranks 1–10 with score ≥ 0.70 enter the ranked list and can corroborate keyword hits |
+| Vector Fusion Window | Vector ranks 1–10 with score ≥ 0.85 (provisional; see step 1c) enter the ranked list and can corroborate keyword hits |
 | Vector Expansion Hops | 1 (top 5 seeds from the corroborated ranked list; never an uncorroborated keyword hit) |
 | `judgmentModality` | `jev-shadow` (`none` \| `jev-shadow` \| `jev-active`) — published default; operators may override per session |
 | Jev fail-open | Missing key, timeout, API error, `enabled:false`, or "bypass jev" / "no jev" → non-Jev path |
@@ -150,6 +151,33 @@ Endpoint: `https://linkeddata.uriburner.com/graphql`. Depth: 10. Introspection o
 
 ---
 
+## Prompt Analysis (First Stage)
+
+Before any template is matched or any query runs, analyze the prompt. The
+Semantic Variant Fallback reuses this same decomposition when discovery returns
+nothing; run it once up front and keep the result.
+
+1. **Decompose** the prompt into subject, predicate and object. Example: "How
+   does OWL_DSL work?" gives subject `OWL_DSL`, predicate "work", no object.
+2. **Name the intent** ("asking how to Z", "seeking a definition of Y", "looking
+   for a question about X", "asking what X is") and the entity types that would
+   satisfy it (`schema:HowTo`, `schema:DefinedTerm`, `schema:Question`,
+   `skos:Concept`).
+3. **Derive the key terms** for keyword discovery (the subject's key nouns
+   joined with `AND`) and hold up to 3 equivalent phrasings in reserve for the
+   Semantic Variant Fallback (`Semantic Variant Retries` in Defaults).
+4. **Pick the template** the intent maps to, using the table below.
+5. **Read designations.** Note anything the prompt says about how the query
+   should run: a request for reasoning or inference, a named inference rule set,
+   `sameAs` or IFP handling, a macro library IRI, an endpoint or a graph. These
+   feed *Reasoning and Inference Pragmas* below. Never infer a designation the
+   prompt did not make.
+
+Report the decomposition, intent, key terms, template and designations in a
+short line before discovery runs.
+
+---
+
 ## Predefined Prompt Templates
 
 ⛔ **PRE-BUILD CHECK**: Before producing output, re-read the relevant workflow section above and re-read any checklists or verification gates defined in this skill. Confirm each checklist item before writing output. Build to pass — do not retro-fit. Apply the CLAUDE.md Anti-Drift Protocol: re-read spec section before build, gate-first validation, section-by-section delivery.
@@ -174,8 +202,60 @@ seems faster.
 | 6 | "{Question}" with article/graph context | T6 — Q&A UNION (2-step) |
 | 7 | "Define the term {X}" | T7 — DefinedTerm (2-step) |
 | 8 | "What is {X}?" / "Can you explain what {X} is?" / "Tell me about {X}" | T8 — Direct Entity Description (1-step) |
-| 9 | "Vector search for {X}" / "Semantic search for {X}" / "Hybrid search for {X}" | T9 — Vector / hybrid search with index selection |
+| 9 | "Vector search for {X}" / "Semantic search for {X}" / "Hybrid search for {X}" | T9 — Vector / hybrid search |
 | 10 | "List vector indexes" / "Find available vector indexes" / "Which vector indexes can I search?" | T10 — Vector index discovery |
+
+### Reasoning and Inference Pragmas
+
+Ontology enters in two places. LOAM holds howtos, traces and rules as RDF in
+terms from the relevant ontologies. This skill controls SPARQL reasoning and
+inference with pragmas in the query it sends. Reasoning is scoped to the query:
+never materialize entailments into a graph.
+
+| Reasoning | Pragma | Needs |
+|---|---|---|
+| `owl:sameAs` | `DEFINE input:same-as "yes"`; modes `"SAME_AS_S"`, `"SAME_AS_O"`, `"SAME_AS_S_O"` (subjects and objects), `"SAME_AS"`, `"SAME_AS_P"` | no rule set |
+| Subsumption (`rdfs:subClassOf`, `rdfs:subPropertyOf`) | `DEFINE input:inference "<rule set>"`, for example `"urn:rdfs:subclass:subproperty:inference:rules"` (T3) | a rule set registered on the endpoint |
+| Inverse functional properties | `DEFINE input:ifp "IFP"` (or `"IFP_S"`, `"IFP_O"`); the IFPs come from a rule set such as `"virtrdf-ifp"` | a rule set registered on the endpoint |
+| Custom inference rules (SHACL `sh:SPARQLRule` compiled with `SHACL_RULES_COMPILE_GRAPH`, or SPIN) | `DEFINE input:macro-lib <library IRI>` | a library registered on the endpoint |
+
+Checked on 2026-12-05: each pragma above compiled on
+`linkeddata.uriburner.com` (an `ASK` probe). Compiling shows the endpoint accepts
+the pragma, not that results change; compare with the pragma commented out.
+
+**How a pragma reaches a query.** It is designated in one of three places:
+
+1. **The prompt** asks for reasoning or names the rule set or library ("with
+   reasoning and inference", "using the macro library `<IRI>`").
+2. **A template** carries it: T3 carries `input:inference`, and a template for a
+   domain can carry `input:macro-lib`.
+3. **A howto or standing preference** in LOAM mandates it.
+
+If two designations name different rule sets or libraries, report both and ask
+which to use. Do not choose silently.
+
+**Using a pragma.**
+
+- Pragma lines come first, above any `PREFIX` lines. For SPASQL, keep the leading
+  `SPARQL` keyword.
+- Probe on the endpoint the query will hit before relying on a name:
+  `DEFINE input:inference "<rule set>" ASK { ?s ?p ?o }` or
+  `DEFINE input:macro-lib <library IRI> ASK { ?s ?p ?o }`. An unregistered name
+  fails with `SP031` (`undefined inference rule set`, or `Unknown SPARQL macro
+  library`).
+- Registration is per endpoint. Observed 2026-12-05: the
+  `semantic-web-reasoning-3-imdb-rules.ttl#library` macro library is registered on
+  `vec.demo.openlinksw.com`, and not on `linkeddata.uriburner.com` or
+  `demo.openlinksw.com`. When a designated library is missing on the default
+  endpoint, route to one that has it only if the prompt names that endpoint or
+  the user confirms; otherwise report the gap.
+- Rules compiled from SHACL attach through the shape's target class, so the query
+  must state that class (for example `?movie a schema:Movie`).
+- **No pragma by default.** T5–T8 as written carry none. Run them plain unless a
+  designation above applies.
+- Report which pragma ran, and show an identical query with the pragma lines
+  commented out (`# DEFINE ...`) so its effect is visible. If an endpoint
+  refuses a pragma, report it.
 
 ### Vector Capability Probe Gate (before any vector step)
 
@@ -187,8 +267,9 @@ the session:
 
 | Probe outcome | Capability record | Consequence |
 |---|---|---|
-| `bif:vector_search` probe returns rows or an empty result | `bif_vector_search = yes` | T9 and step 1b-A run here |
-| Probe fails with `SP030` at `INDEX`, or `bif:vector_search` is unknown | `bif_vector_search = no` | No T9 / 1b-A here |
+| `bif:knnSimilar` probe returns rows | `knn_similar = yes` | T9 and step 1b-A run here |
+| Probe returns no rows and no error | `knn_similar = unknown` | Report it; no T9 / 1b-A here |
+| Probe fails with `SP031` (free-text options on a plain pattern) | `knn_similar = no` | No T9 / 1b-A here |
 | `vvec:hasEmbedding` ASK true and one-row cosine call succeeds | `vvec_cosine = yes` | Step 1b-B (legacy) may run |
 | Cosine call fails with `SR186` (no permission) | `vvec_cosine = auth-required` | Offer to authenticate (OAuth, see protocol-routing.md); otherwise skip 1b-B |
 | Network/TLS failure | `unknown` | Report it; do not record `no` |
@@ -199,7 +280,7 @@ Rules:
   Known Vector Support row, or from T10. **An empty `urn:vvec:indexes` result is
   not evidence of missing vector support**: that graph is a view over a table
   with no grants for non-DBA readers, and it returns nothing anonymously even
-  on `vec.demo.openlinksw.com`, where `bif:vector_search` works.
+  on `vec.demo.openlinksw.com`, where vector search works.
 - When the user asks for vector search on an endpoint whose probe fails, say so
   and offer the configured `Vector Search Endpoint`. Do not switch silently,
   and do not fall back to keyword search while calling it vector search.
@@ -209,15 +290,13 @@ Rules:
 
 **Explicit requests.** For "vector search", "semantic search", or "hybrid
 search" requests, run the probe gate, then load T9 in
-`references/query-templates.md`. Use `bif:vector_search` with the supplied
-search text, result limit, and `ef_search`. Search all indexes (`INDEX *`,
-bare — `INDEX '*'` is a syntax error), one index, or a list of index IRIs.
-`score_limit`, `distance_limit` and `ranking raw` require every searched index
-to share one embedding model and metric (else `VEC68`); with `INDEX *` use
-`ranking relevance` and no score/distance limits unless the indexes are known
-to be compatible. For hybrid search, use T9's hybrid variants. These explicit
-requests route directly to T9 rather than the T5–T8 discovery/checkpoint
-workflow.
+`references/query-templates.md`. Use `bif:knnSimilar` on the object of a triple
+pattern, with `OPTION (SCORE ?sc)`. Raise `LIMIT` inside `OPTION` when a type or
+filter leaves too few rows: it caps the nearest literals before anything else
+applies. Do not use `bif:vector_search` unless the user names a vector index; it
+sees only resources enrolled in named indexes. For hybrid search, use T9's hybrid
+forms. These explicit requests route directly to T9 rather than the T5–T8
+discovery/checkpoint workflow.
 
 **Implicit natural-language questions.** When the target endpoint's probe
 passes, T5–T8 run vector discovery **alongside** keyword discovery and fuse the
@@ -386,10 +465,12 @@ Probe. Report each sub-step's results before the index query.
    LIMIT 50
    ```
 
-   Report the discovered graph IRI(s) (`?g`) to the user. Bind these IRI(s)
-   to `{G}`, `{G1}`, `{G2}`, `{G3}` for use in the index and final queries.
-   If multiple graphs are returned, the index query must `UNION` across them
-   (as T6 does). Whether or not keyword search returns rows, run the
+   Report the discovered graph IRI(s) (`?g`) to the user as **candidates**.
+   Do not bind a raw `?g` to `{G}`: run the **Graph Reconciliation Check**
+   below first. Index and final queries are scoped with `FROM <{G}>` (never
+   `GRAPH ?g`), using only reconciled, user-confirmed graphs bound to `{G}`,
+   `{G1}`, `{G2}`, `{G3}`. If more than one graph is confirmed, list each in
+   its own `FROM` clause (as T6 does). Whether or not keyword search returns rows, run the
    **Vector Modality** (1b) next when the endpoint passed the probe; if it did
    not and zero graphs were returned, go to the Semantic Variant Fallback.
 
@@ -399,18 +480,52 @@ Probe. Report each sub-step's results before the index query.
    `schema:HowTo`), treat `?s1` as a **direct answer candidate** — proceed
    to describe it in the final step.
 
+   **Graph Reconciliation Check (mandatory before `{G}` is bound).** The
+   keyword hit with the highest score is not necessarily in the graph where
+   its entity belongs: the graph name that discovery reports can be wrong
+   (observed 2026-12-03: a meshup's HowTo was reported in
+   `http://dbpedia.org/resource/Sex_and_the_City_2__Sex_and_the_City_2__1`,
+   while `GRAPH <the document's own DAV IRI>` returned the same triples, the
+   same count (878 each), and both names resolved to one IRI id with
+   `bif:iri_to_id`. The unrelated name is a second label for the same graph,
+   not a second copy: deleting the DAV resource emptied both names and
+   re-uploading it filled both again, so a re-upload does not change the label;
+   it needs a server-side fix).
+
+   1. For each hit whose IRI is minted under the document it came from,
+      compute the entity's document IRI
+      (`STRBEFORE(CONCAT(STR(?s1), "#"), "#")`) and compare it with `?g`.
+      The comparison is **advisory**: an entity minted elsewhere (for example
+      a `medium.com` IRI described in a DAV document) always reads as a
+      mismatch, so for those go straight to step 3's `ASK` or to confirmation
+      and do not call the graph stray on the comparison alone.
+   2. If they match, the graph is reconciled. Run the T5 preflight once per
+      candidate graph with `FROM <{Gc}>` (never an unscoped `GRAPH ?g` scan,
+      which fails with `SR186` on restricted graphs).
+   3. If they differ, test the document IRI as a graph:
+      `ASK { GRAPH <{docIri}> { <{s1}> ?p ?o } }`. When `true`, prefer
+      `{docIri}` as `{G}` and report the other name as an unrelated label for
+      the same graph (confirm with the two `COUNT(*)` values). When
+      `false`, report the mismatch and keep the candidate graph only as
+      **unverified** (⚠️ badge per `howto/kg-citation-unverified-badge.ttl`).
+   4. State the chosen graph IRI(s) and any mismatch to the user and wait for
+      confirmation before the index or final query runs (rule 6).
+   5. When the two names return the same triples and counts, treat them as one
+      graph and cite the document's own IRI as the graph.
+
 1b. **Graph IRI Discovery — Vector Modality** (runs alongside 1a whenever
    the probe passed; gated by the Vector Capability Probe Gate). Pass the
    user's prompt as natural language — the `bif:contains` boolean-term rules
    do not apply.
 
-   **1b-A — `bif:vector_search` (preferred; `bif_vector_search = yes`).**
+   **1b-A — `bif:knnSimilar` (preferred; `knn_similar = yes`).**
    Use the **VD — Vector Discovery** template in
-   `references/query-templates.md`. It returns `?doc`, `?score`, and a sampled
-   `?type`, `?label` and `?graph` per hit, so the hit carries the graph IRI
-   the index and final steps need.
+   `references/query-templates.md`. It returns `?doc`, `?score`, `?label` and
+   `?graph` per hit, so the hit carries the graph IRI the index and final steps
+   need. Matches on an answer's or a step's text are carried back to the question
+   or howto they belong to.
 
-   **1b-B — legacy cosine (only when `bif_vector_search = no` and
+   **1b-B — legacy cosine (only when `knn_similar = no` and
    `vvec_cosine = yes`).** Requires entities annotated with
    `vvec:hasEmbedding true` and execute permission on
    `DB.DBA.vvec_cosine_similarity_openai` (anonymous callers get `SR186` on
@@ -443,8 +558,10 @@ Probe. Report each sub-step's results before the index query.
    vector scores from indexes with different embedding models are not
    comparable either.
 
-   1. **Vector window** — the vector hits ranked 1–10 with score ≥ 0.70
-      (`Vector Fusion Window`).
+   1. **Vector window** — the vector hits ranked 1–10 with score ≥ 0.85
+      (`Vector Fusion Window`). The cut-off is provisional: `bif:knnSimilar`
+      scores run high (unrelated entities of the right type scored 0.80–0.85 on
+      vec.demo, 2026-12-07), so read the matched text before accepting a hit.
    2. **Ranked list** — every entity in the window, scored
       `1 / (k + vector_rank)`, plus `1 / (k + keyword_rank)` when keyword
       search also found it (a *corroborated* keyword hit), with `k = 60`.
@@ -453,13 +570,13 @@ Probe. Report each sub-step's results before the index query.
       the ranked list in keyword order, labelled "keyword-only (not
       corroborated by vector search)". They stay visible, so the radius is a
       union, but they never outrank a vector-backed entity.
-   4. **Vector empty or weak** — if the window is empty (no hit ≥ 0.70), the
+   4. **Vector empty or weak** — if the window is empty (no hit ≥ 0.85), the
       keyword order rules unchanged.
 
    Why not plain RRF: when keyword search returns one or two hits, plain RRF
    ranks any of them that also appears low in the vector list above the best
    vector hit, because appearing in both lists outweighs rank. On vec.demo
-   (2026-11-15) that put `dbr:Locked-in_retirement_account` first for "I am
+   (2026-11-15, with the earlier `bif:vector_search` template) that put `dbr:Locked-in_retirement_account` first for "I am
    locked out of my account" and the song `dbr:OK_Love_You_Bye` first for "how
    do I change my password". Corroborated fusion ranked password and login
    documentation first in both cases and kept correct keyword hits
@@ -561,7 +678,8 @@ Probe. Report each sub-step's results before the index query.
    do not immediately escalate to endpoint fallback. Instead, decompose the
    prompt and retry with semantically equivalent phrasings:
 
-   1. **Semantic Decomposition** — Break the user's prompt into its subject,
+   1. **Semantic Decomposition** — Reuse the Prompt Analysis result (or run it
+      now). Break the user's prompt into its subject,
       predicate, and object components. Identify the core intent (e.g., "looking
       for a question about X", "seeking a definition of Y", "asking how to Z").
       Determine the relevant entity types (`schema:Question`, `schema:DefinedTerm`,
@@ -740,11 +858,18 @@ not the triples that produced the answer.
   {endpoint-url}?query=DESCRIBE%20%3C{url_encoded_id}%3E&format=text%2Fx-html-nice-turtle
   ```
 
-  Say in the response that the fallback was used and why (e.g. 2026-11-15:
-  `vec.demo.openlinksw.com/describe` fails with
-  `SR185: Undefined procedure VAL.DBA.get_query_scope`, while `DESCRIBE` on its
-  `/sparql` works). Verified 2026-11-15: `/describe/?url=` returns the entity on
-  `linkeddata.uriburner.com` and `demo.openlinksw.com` (`?uri=` is accepted too).
+  Say in the response that the fallback was used and why, quoting the error
+  (on 2026-11-15, for example, `vec.demo.openlinksw.com/describe` failed with
+  `SR185: Undefined procedure VAL.DBA.get_query_scope` while `DESCRIBE` on its
+  `/sparql` worked; that fault was gone by 2026-11-28).
+- **Observed status, 2026-11-28** (re-verify each session): `/describe/?url=`
+  returns the entity on `linkeddata.uriburner.com`, `demo.openlinksw.com` and
+  `vec.demo.openlinksw.com`, each behind the "Open this link?" confirmation
+  (`?uri=` is accepted too; demo's own form is `?uri=…&graph=…`). IRIs minted
+  under the serving endpoint's host (e.g. `http://demo.openlinksw.com/GenieKG/job/1#this`)
+  dereference to that endpoint's description by themselves (HTTP 303), so the
+  IRI is itself a working link; IRIs in another domain (e.g. `https://www.imdb.com/…`)
+  take the endpoint's `/describe` link.
 - All URLs must be percent-encoded; compute them with a tool, never by hand.
 - Include a **citation section** listing every linked entity's full IRI,
   hyperlinked the same way, with the endpoint that served it.
@@ -757,7 +882,7 @@ not the triples that produced the answer.
 The UB-first + local-fallback workflow:
 
 ```
-Vector Capability Probe (once per endpoint) → Step 1a (bif:contains Keyword) ∥ Step 1b (bif:vector_search, or legacy vvec cosine, only if probe passed) → 1c RRF fusion → 1d one-hop expansion → Semantic Variants (keyword + vector) → Fallback Endpoints (each probed before any vector step) → Local RDF Fallback → Final Report
+Vector Capability Probe (once per endpoint) → Step 1a (bif:contains Keyword) ∥ Step 1b (bif:knnSimilar, or legacy vvec cosine, only if probe passed) → 1c RRF fusion → 1d one-hop expansion → Semantic Variants (keyword + vector) → Fallback Endpoints (each probed before any vector step) → Local RDF Fallback → Final Report
 ```
 
 1. **UB Graph IRI Discovery** — Executes first on
@@ -872,10 +997,20 @@ Vector Capability Probe (once per endpoint) → Step 1a (bif:contains Keyword) �
     the Vector Capability Probe in this session. Never infer support from an
     endpoint's name, the Known Vector Support hint, or an empty T10 result.
     When the probe fails, say so and offer the `Vector Search Endpoint`;
-    never present keyword-only results as vector or semantic search.
+    never present keyword-only results as vector or semantic search. Vector
+    search means `bif:knnSimilar`; never conclude that content is not indexed
+    from `bif:vector_search` results.
 21. **Rank-fusion rule** — Combine keyword and vector results, or vector results
     from indexes with different embedding models, by rank, never by raw
     score, using vector-corroborated fusion (step 1c): a keyword hit is boosted
     only when vector search ranks it inside the fusion window; otherwise it is
     appended, labelled keyword-only. Expansion seeds come only from the ranked
     list.
+22. **Prompt analysis rule** — Run Prompt Analysis (subject, predicate, object,
+    intent, key terms, template, designations) before template matching and
+    discovery, and report its result before discovery runs.
+23. **Pragma designation rule** — Add a reasoning or inference pragma
+    (`input:same-as`, `input:inference`, `input:ifp`, `input:macro-lib`) only when
+    the prompt, a template or a howto designates it. Probe its rule set or library
+    on the target endpoint first, ask when designations conflict, and report the
+    pragma that ran with its commented-out twin.
