@@ -1445,7 +1445,7 @@ Certificate paths:
     schema:name "Never echo secret values in command output or displayed text"@en ;
     schema:text "Never display API keys, bearer tokens, or credential values in command output — always append a trailing colon to curl -u flags, never tee raw responses containing secrets to stderr."@en ;
     onto:hasTrigger onto:triggerBehaviorGapIdentified, onto:triggerPreferencesUpdate ;
-    rdfs:seeAlso <howto/session-governance.ttl> .
+    rdfs:seeAlso <howto/session-governance.ttl>, <howto/session-governance.ttl#step-secretInShellVariable> .
 
 # ── Step 74: DBpedia IRI as canonical subject — no local-alias + owl:sameAs ────
 

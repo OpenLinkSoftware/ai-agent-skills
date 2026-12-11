@@ -8,7 +8,7 @@
     schema:name "Session Governance — Approval, Memory, Git, and Safety Rules"@en ;
     schema:description "Standing rules governing how the agent conducts every session: approval before acting, memory read protocol and write-on-trigger rule, git discipline, URL fabrication prohibition, curl authentication elicitation, secret redaction, verbatim prompt recording, session log reconciliation, and semantic session bootstrap."@en ;
     schema:dateCreated "2026-06-05T00:00:00Z"^^xsd:dateTime ;
-    schema:dateModified "2026-07-14T19:30:00Z"^^xsd:dateTime ;
+    schema:dateModified "2026-12-11T19:45:00Z"^^xsd:dateTime ;
     schema:author <https://linkedin.com/in/kidehen#this> ;
     schema:step :step-approval, :step-memoryProtocol, :step-memoryWriteRule,
         :step-sessionFileContents, :step-gitWorkflow, :step-noFabricatedUrls,
@@ -16,7 +16,7 @@
         :step-retroactiveRedaction, :step-promptRecording,
         :step-assistantResponseRecording, :step-opalVocabularyPreference,
         :step-sessionLogReconciliation, :step-semanticSessionBootstrap,
-        :step-recordLoadPath ;
+        :step-recordLoadPath, :step-secretInShellVariable ;
     rdfs:seeAlso <../preferences.ttl#step-memoryProtocol>, <../preferences.ttl#step-approval>, <../preferences.ttl#step-gitWorkflow>, <../preferences.ttl#step-noFabricatedUrls>, <../preferences.ttl#step-curlAuth>, <../preferences.ttl#step-secretRedaction>, <../preferences.ttl#step-secretEchoRedaction>, <../preferences.ttl#step-promptRecording>, <../preferences.ttl#step-sessionLogReconciliation>, <../preferences.ttl#step-semanticSessionBootstrap> .
 
 # ── Step 1: Seek Approval ────────────────────────────────────────────────────
@@ -144,3 +144,12 @@
     schema:name "Record onto:usedFileReads or onto:usedSparqlEndpoint in every session TTL"@en ;
     onto:hasTrigger onto:triggerSessionStart ;
     schema:text "Every session TTL MUST include exactly one load-path declaration. If memory was loaded via filesystem reads: ':session onto:usedFileReads true .' If loaded via SPARQL: ':session onto:usedSparqlEndpoint <{endpoint-url}> .' This is not optional — it is a required field in every session file, alongside the self-describing document entity. The load path enables: (1) the pre-prefs gate in AGENTS.md to skip elicitation on subsequent sessions, (2) the howto/sparql-memory-loading.ttl reuse-last-choice rule to fire, (3) the validate-memory-protocol.py --check-load-path audit to verify compliance. A session file without a load-path declaration is incomplete."@en .
+
+# ── Step 17: No credential inside a shell variable that holds a command ──────
+
+:step-secretInShellVariable a schema:HowToStep ;
+    schema:position "17"^^xsd:integer ;
+    schema:name "Never store a command line that contains a credential in a shell variable; use a function or a quoted array"@en ;
+    onto:hasTrigger onto:triggerBehaviorGapIdentified ;
+    schema:text """Detail of preferences Step 88 (never echo secret values). Read a secret from the Keychain into its own variable and pass it only as a quoted argument to the program that needs it, e.g. curl -u "user:$PW" or isql host user "$PW". Never build a variable that holds the command and the secret together, such as C="curl -s -u user:$PW", and run it as $C: zsh does not split an unquoted variable into words, so it looks for a program named by the whole string and its 'command not found' error prints the string, secret included, to stderr, which the tool output and transcript record. Bash splits it but shows the same string in any trace (set -x) or error. When a repeated command needs a credential, define a function, e.g. g() { curl -s -u "user:$PW" "$H$1"; }, or a quoted array, e.g. C=(curl -s -u "user:$PW"); "${C[@]}" URL. Incident (2026-12-11): during a live precheck, a curl command with -u user:password in one variable printed a live WebDAV password in a 'command not found' error; nothing reached a server; the user was told and advised to rotate it."""@en ;
+    rdfs:seeAlso <../preferences.ttl#step-secretEchoRedaction> .
