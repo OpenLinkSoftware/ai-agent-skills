@@ -9,11 +9,11 @@
 --     1. templates/register-weblog-newsletter.sql
 --     2. templates/deploy-weblog-skinned.sql
 --   plus automatic pre-flight backups and one final call to (re)deploy the
---   target collection's index.vsp and admin dashboard. Both source files
+--   target collection index.vsp and admin dashboard. Both source files
 --   are idempotent installers (each DROPs then recreates its own
 --   procedures). Running this file end to end is equivalent to reinstalling
 --   both templates by hand and then (re)deploying -- and covers a FIRST-EVER
---   deploy just as well as an upgrade of an existing one; there is no
+--   deploy just as well as an upgrade of an existing one, and there is no
 --   separate "initial setup" script.
 --
 -- WHEN TO REGENERATE INSTEAD OF REUSING THIS COPY
@@ -22,8 +22,8 @@
 --   change after the date below, regenerate this file rather than trusting
 --   a stale copy.
 --
--- AUTOMATIC PRE-FLIGHT BACKUPS (added 2026-09-23 -- see each backup block's
--- own comments below for exact restore steps)
+-- AUTOMATIC PRE-FLIGHT BACKUPS (added 2026-09-23 -- the comments on each
+-- backup block below give the exact restore steps)
 --   1. Before Section 1 DROPs and recreates WEBLOG_SUBSCRIBER, its current
 --      contents (if any) are copied into a fresh, timestamped
 --      WEBLOG_SUBSCRIBER_BACKUP_<timestamp> table -- never overwritten by a
@@ -39,7 +39,7 @@
 --   1. Set the TARGET just below: DAV collection, public host, public path.
 --   2. isql <host>:<port> <user> <password> upgrade.sql
 --      (plain SQL login, or WebID-TLS with -X <cert.p12> -T <CA bundle> --
---       whatever already works for isql against this target; as dba)
+--       whatever already works for isql against this target, as dba)
 --   The last statement prints a JSON report: every value used and where it
 --   came from (recorded / current index.vsp / default), the backup taken,
 --   and the deploy result. Set dry_run to 1 first to see the plan only.
@@ -50,7 +50,7 @@
 -- ============================================================================
 -- TARGET -- the only thing to edit, for a FRESH INSTALL or an UPGRADE.
 -- Three values are required:
---   1. the weblog's DAV collection
+--   1. the weblog DAV collection
 --   2. the host of its public URL
 --   3. the path of its public URL
 -- Everything else (title, tagline, admin user and dashboard location, skin,
@@ -59,7 +59,7 @@
 -- DB.DBA.WEBLOG_UPGRADE in Section 2.
 --
 -- The public URL is given as host + path rather than one literal URL:
--- a literal like https://host/path in a file isql loads can trigger isql's
+-- a literal like https://host/path in a file isql loads can trigger the isql
 -- macro substitution.
 --
 -- allow_template_overwrite: set to 1 ONLY to replace an index.vsp this
@@ -68,12 +68,16 @@
 -- dry_run: set to 1 to print the resolved plan and change nothing -- the
 -- procedures are still (re)installed.
 -- admin_collection: '' to keep the recorded location (or the default on a
--- first deploy); a /DAV/... path to choose where the admin dashboard lives.
+-- first deploy), or a /DAV/... path to choose where the admin dashboard lives.
 --
 -- Examples:
 --   '/DAV/demos/daas/',                    'linkeddata.uriburner.com', '/weblog/'
 --   '/DAV/www2.openlinksw.com/data/html/', 'www.openlinksw.com',       '/weblog/'
 -- ============================================================================
+-- Keep every comment above this point free of semicolons and apostrophes:
+-- otherwise Conductor Interactive SQL can misread where this statement starts
+-- and skip it without an error, and the run ends in SR185 Undefined
+-- procedure TMP_WEBLOG_UPGRADE_TARGET (www.openlinksw.com, 2026-12-10).
 create procedure DB.DBA.TMP_WEBLOG_UPGRADE_TARGET ()
 {
   return vector (
@@ -85,7 +89,7 @@ create procedure DB.DBA.TMP_WEBLOG_UPGRADE_TARGET ()
     0,        -- dry_run (1 = print the plan, change nothing)
     '',       -- admin_collection ('' = recorded / default)
     -- Optional masthead -- fill in for a FRESH INSTALL, or to change it.
-    -- Blank = keep what the weblog has (recorded, or read from its page);
+    -- Blank = keep what the weblog has (recorded, or read from its page),
     -- a brand-new weblog with these blank gets "WebDAV Weblog" and a
     -- generic tagline.
     '',       -- title,             e.g. 'OpenLink Software Weblog'
@@ -4858,6 +4862,10 @@ CREATE PROCEDURE DB.DBA.WEBLOG_POST_RDFA (IN soc ANY, IN canonical VARCHAR, IN b
       r := concat (r, sprintf ('<link property="contentUrl" href="%V"/>', vid));
     if (poster <> '') r := concat (r, sprintf ('<link property="thumbnailUrl" href="%V"/>', poster));
     else if (img <> '') r := concat (r, sprintf ('<link property="thumbnailUrl" href="%V"/>', img));
+    -- Google requires uploadDate on a VideoObject (Search Console flags it
+    -- as a critical issue otherwise); the post's own publication date is
+    -- the best date the weblog has for a video embedded in it.
+    if (published <> '') r := concat (r, sprintf ('<meta property="uploadDate" content="%V"/>', published));
     r := concat (r, '</span>');
   }
   r := concat (r, sprintf ('<span property="isPartOf" typeof="Blog" resource="%V"><meta property="name" content="%V"/></span>', blog_url, blog_title));
@@ -4921,6 +4929,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_POST_JSONLD (IN soc ANY, IN canonical VARCHAR, IN
       r := concat (r, ',"contentUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (vid), '"}');
     if (poster <> '') r := concat (r, ',"thumbnailUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (poster), '"}');
     else if (img <> '') r := concat (r, ',"thumbnailUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (img), '"}');
+    if (published <> '') r := concat (r, ',"uploadDate":"', DB.DBA.WEBLOG_JSON_ESC (published), '"');
     r := concat (r, '}');
   }
   r := concat (r, ',"isPartOf":{"@type":"Blog","@id":"', DB.DBA.WEBLOG_JSON_ESC (blog_url), '","name":"', DB.DBA.WEBLOG_JSON_ESC (blog_title), '"}');
