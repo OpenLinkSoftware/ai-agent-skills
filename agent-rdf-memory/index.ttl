@@ -675,6 +675,12 @@
     schema:name "Entity Registry: TBox Alignment (owl:equivalentClass/equivalentProperty axioms for re-minted classes and properties)"@en ;
     schema:description "Created 2026-07-14 from the TBox census of DAV named graphs (656 local terms, 86 recurring): repairs the FDE/IRE #-vs-## IRI split (12 classes + 4 properties), designates canonical IRIs for generator-template analysis classes/properties (KeyPrinciple ×5 IRIs, hasLaborTAM ×4, etc.), and records a watchlist of label collisions that must NOT be aligned. Uses owl:equivalentClass/equivalentProperty (not owl:sameAs) so Virtuoso/FuXi reasoners can merge instance data across graphs."@en .
 
+:entityOpalAgentEndpoints a schema:ListItem ;
+    schema:position 1351 ;
+    schema:item <entities/opal-agent-endpoints.ttl> ;
+    schema:name "Entity Registry: OPAL agent endpoints (UB, vec, netid-qa:8443; MCP and A2A)"@en ;
+    schema:description "Created 2026-12-16: the hosts that serve OPAL's MCP and A2A endpoints, verified that day; demo.openlinksw.com left out (behind a proxy); netid-qa's OPAL host is port 8443, its WebID verification service port 9443."@en .
+
 :prefCrossDocumentLocalTermReuse a schema:ListItem ;
     schema:position 127 ;
     schema:name "Step 127 — Reuse resolver-dereferenceable local ontology terms from ANY prior task run, not only related documents"@en ;
@@ -2043,3 +2049,9 @@
     rdfs:seeAlso <sessions/2026-10-02-claude_sonnet_5_5-claude_code.ttl> .
 
 :sessionIndex schema:itemListElement :session20261002ClaudeSonnet55ClaudeCodeDatabricksMeshup .
+
+:registryIndex a schema:ItemList ;
+    schema:name "Memory registry documents"@en ;
+    schema:description "Index entries for entity and ontology registry documents under entities/."@en ;
+    schema:dateCreated "2026-11-20T12:00:00Z"^^xsd:dateTime ;
+    schema:itemListElement :entityOntologyTerms, :entityOpalAgentEndpoints .

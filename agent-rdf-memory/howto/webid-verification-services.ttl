@@ -7,7 +7,7 @@
     schema:name "WebID/NetID Verification Service Selection — Elicit Before mTLS Verification"@en ;
     schema:description "Rules for handling WebID/NetID verification requests. Lists known mTLS verification services, mandates user elicitation before selecting one, and requires secret-safe MTLS_PKCS12_PW setup before remote mTLS verification. This flow performs REMOTE verification by a trusted OpenLink service; it complements the LOCAL cert-modulus gates :step-verifiedWhoami (position 60) and :step-webidTlsVerification (position 23.1) in preferences.ttl — both are valid, and the user may request either or both."@en ;
     schema:dateCreated "2026-06-26T12:50:00Z"^^xsd:dateTime ;
-    schema:dateModified "2026-07-18T00:00:00Z"^^xsd:dateTime ;
+    schema:dateModified "2026-12-16T19:45:00Z"^^xsd:dateTime ;
     schema:author <https://linkedin.com/in/kidehen#this> ;
     schema:about :topicWebidVerificationServices ;
     schema:step :step-elicitService, :step-knownServicesList, :step-pkcs12PasswordGate,
@@ -29,7 +29,7 @@
     schema:position "2"^^xsd:integer ;
     schema:name "Present the known mTLS verification services; treat the list as open and extensible"@en ;
     schema:text """KNOWN SERVICES (open list — more will be added over time):
-    1. https://netid-qa.openlinksw.com:9443/webid/  — NetID QA, mTLS on port 9443, supports WebID+TLS and NetID+TLS, accepts URI schemes: acct, http(s), ldap, mailto, bitcoin, ethereum. Returns HTML with NetID, timestamp, sha1 digest, emoji.
+    1. https://netid-qa.openlinksw.com:9443/webid/  — NetID QA, mTLS on port 9443, supports WebID+TLS and NetID+TLS, accepts URI schemes: acct, http(s), ldap, mailto, bitcoin, ethereum. Returns HTML with NetID, timestamp, sha1 digest, emoji. (Port 9443 is this WebID service only; OPAL's MCP and A2A endpoints on the same host are on port 8443: entities/opal-agent-endpoints.ttl.)
     2. https://ods-qa.openlinksw.com:5443/webid/    — ODS QA, mTLS on port 5443, supports WebID+TLS and NetID+TLS (functionally identical to NetID QA on port 9443).
     3. https://linkeddata.uriburner.com/webid/      — URIBurner (production, public; also on port 5443 with mTLS but VSP execution restricted).
     4. https://demo.openlinksw.com/webid/           — OpenLink demo instance (also on port 5443).
