@@ -59,8 +59,10 @@ pkill -f www_sv
 ### Testing
 | Path | Description |
 |---|---|
-| `/scripts/oplisql` | Interactive SQL tool — test a DSN connection |
-| `/scripts/dsntest` | DSN connectivity test (returns pass/fail) |
+| `/scripts/oplisql` | SQL tool — POST fields `vDSN`, `vUID`, `vPWD`, `vSQL`, `vROW` |
+| `/scripts/odbcdsn` (`test=1`) | DSN connectivity test — POST fields `test`, `dsn`, `uid`, `pwd`; returns "Connected OK" / "Connect Failed" |
+
+Send `uid`/`pwd` (and `vUID`/`vPWD`) in the POST body through curl's stdin config, never as URL query parameters. There is no `/scripts/dsntest` script; `dsntest.tcl` is an include used by `odbcdsn`.
 
 ### Driver & Broker Admin
 | Path | Description |
@@ -85,12 +87,13 @@ pkill -f www_sv
 
 `www_sv` uses HTTP Basic Authentication.
 
-```bash
-# All curl calls require credentials:
-curl -s -u admin:<password> http://localhost:8000/scripts/odbcdsn
+Never put the password on the curl command line (`-u admin:<password>`) or in the URL (`http://admin:<password>@…`): arguments are visible in `ps`, and URLs are logged. Feed it to curl on stdin as a config instead (see `SKILL.md`, **C0. Credential handling**):
 
-# Or pass in URL:
-curl -s http://admin:<password>@localhost:8000/scripts/odbcdsn
+```bash
+cq() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
+wwwsv_auth() { printf 'user = "%s:%s"\n' "$(cq "$WWW_SV_USER")" "$(cq "$WWW_SV_PASSWORD")"; }
+
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/odbcdsn
 ```
 
 Access levels stored in `www_sv.ini`:

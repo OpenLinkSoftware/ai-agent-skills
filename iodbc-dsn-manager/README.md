@@ -27,5 +27,10 @@ explicitly reject unsupported platforms. They are not Windows remote backends.
 Windows operations must execute on the Windows target, including through an
 already authorized PowerShell remote session when applicable.
 
-Version: **2.1.0**. Windows procedures are based on Microsoft documentation;
+Credentials are never placed on a command line, in a URL or in a file: www_sv
+logins go to curl on stdin, and the REST bridges redact password-like DSN
+attributes and require a bearer token (`ODBC_REST_TOKEN`) when bound beyond
+localhost.
+
+Version: **2.2.0**. Windows procedures are based on Microsoft documentation;
 live Windows execution has not been verified in the macOS authoring environment.

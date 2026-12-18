@@ -2,11 +2,15 @@
  * ODBC REST Server — TypeScript edition (Node.js ≥ 18, no npm deps).
  * Wraps iODBC / unixODBC for remote access.
  * Mirrors odbc_rest_server.py — same endpoints, same JSON contract.
- * Binds to 127.0.0.1:8899 by default (use --host 0.0.0.0 to expose on LAN).
+ * Binds to 127.0.0.1:8899 by default. Prefer an SSH tunnel for remote access.
+ * Binding to any non-loopback address requires the ODBC_REST_TOKEN environment
+ * variable; every request (except /health) must then send
+ * "Authorization: Bearer <token>". Password-like DSN/driver attributes are
+ * returned as "<redacted>".
  *
  * Usage:
  *   npx tsx odbc_rest_server.ts
- *   npx tsx odbc_rest_server.ts --port 9000 --host 0.0.0.0
+ *   ODBC_REST_TOKEN=<token> npx tsx odbc_rest_server.ts --port 9000 --host 0.0.0.0
  *
  * Endpoints:
  *   GET  /info              Driver manager version and config paths
@@ -24,6 +28,8 @@ import os   from "node:os";
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { isIP } from "node:net";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 // ── Minimal INI parser (replaces configparser) ────────────────────────────────
 
@@ -112,6 +118,28 @@ function getPaths(): OdbcPaths {
 
 const PATHS = getPaths();
 
+const AUTH_TOKEN = process.env.ODBC_REST_TOKEN ?? "";
+const SECRET_KEY = /(pwd|passw|secret|token|api[_-]?key)/i;
+
+/** Hide password-like attribute values before returning a DSN/driver section. */
+function redact(section: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(section).map(([k, v]) => [k, SECRET_KEY.test(k) && v ? "<redacted>" : v]),
+  );
+}
+
+function isLoopback(host: string): boolean {
+  if (host === "localhost" || host === "::1") return true;
+  return isIP(host) === 4 && host.startsWith("127.");
+}
+
+function tokenMatches(supplied: string): boolean {
+  // Compare fixed-length digests so the comparison time does not depend on the token.
+  const a = createHash("sha256").update(supplied).digest();
+  const b = createHash("sha256").update(AUTH_TOKEN).digest();
+  return timingSafeEqual(a, b);
+}
+
 // ── ODBC config helpers ───────────────────────────────────────────────────────
 
 function listDsns(): { system: Record<string, string>; user: Record<string, string> } {
@@ -126,7 +154,7 @@ function listDsns(): { system: Record<string, string>; user: Record<string, stri
 function inspectDsn(name: string): Record<string, string> | null {
   for (const key of ["system_dsn", "user_dsn"] as const) {
     const cfg = readIni(PATHS[key]);
-    if (cfg[name]) return cfg[name];
+    if (cfg[name]) return redact(cfg[name]);
   }
   return null;
 }
@@ -138,7 +166,7 @@ function listDrivers(): { system: Record<string, string> } {
 
 function inspectDriver(name: string): Record<string, string> | null {
   const cfg = readIni(PATHS.system_driver);
-  return cfg[name] ?? null;
+  return cfg[name] ? redact(cfg[name]) : null;
 }
 
 function getInfo(): Record<string, unknown> {
@@ -169,22 +197,30 @@ function getInfo(): Record<string, unknown> {
 function testConnection(
   dsn: string, uid: string, pwd: string, query = "SELECT 'OK'",
 ): Record<string, unknown> {
+  if ([dsn, uid, pwd].some(v => /[\r\n]/.test(v))) {
+    return { success: false, error: "dsn, uid and pwd must not contain line breaks" };
+  }
+  // The connection string (with PWD) goes to iodbctest on stdin, never in its
+  // argument list, where any local user could read it with ps.
   const connStr  = `DSN=${dsn};UID=${uid};PWD=${pwd}`;
-  const sqlInput = `${query};\nquit\n`;
+  const sqlInput = `${connStr}\n${query};\nquit\n`;
   const errors: string[] = [];
 
   for (const key of ["iodbctest", "iodbctestw"] as const) {
     const binary = PATHS[key];
     if (!binary || !existsSync(binary)) continue;
     try {
-      const r = spawnSync(binary, [connStr], {
+      const r = spawnSync(binary, [], {
         input: sqlInput, encoding: "utf-8", timeout: 15_000,
       });
       const output = (r.stdout ?? "") + (r.stderr ?? "");
       return {
         driver_manager: "iODBC",
         binary,
-        success: output.includes("Driver connected!"),
+        // Older iODBC prints "Driver connected!"; 3.52.x prints "Driver: <version>".
+        // A failed connect prints "SQLDriverConnect = ..." / "ODBC_Connect = ...".
+        success: (output.includes("Driver connected!") || output.includes("Driver: "))
+          && !output.includes("ODBC_Connect ="),
         output:  output.trim(),
       };
     } catch (e) {
@@ -193,6 +229,8 @@ function testConnection(
     break;
   }
 
+  // Note: unixODBC isql only accepts UID/PWD as arguments, so they are briefly
+  // visible to local users in the process list. Prefer iodbctest where available.
   if (PATHS.isql) {
     try {
       const r = spawnSync(PATHS.isql, [dsn, uid, pwd, "-b"], {
@@ -279,6 +317,14 @@ function createOdbcServer(): http.Server {
 
     process.stderr.write(`[${new Date().toISOString()}] ${req.socket.remoteAddress} ${req.method} ${pathname}\n`);
 
+    if (AUTH_TOKEN && pathname !== "/health") {
+      const header = req.headers["authorization"] ?? "";
+      if (!header.startsWith("Bearer ") || !tokenMatches(header.slice("Bearer ".length))) {
+        sendError(res, "Unauthorized", 401);
+        return;
+      }
+    }
+
     if (req.method === "GET") {
       handleGet(pathname, res);
     } else if (req.method === "POST") {
@@ -302,11 +348,20 @@ function main(): void {
     else if (argv[i] === "--port" && argv[i + 1]) port = parseInt(argv[++i], 10);
   }
 
+  if (!isLoopback(host) && !AUTH_TOKEN) {
+    process.stderr.write(
+      `Refusing to bind to ${host} without authentication. Set ODBC_REST_TOKEN ` +
+      "(clients send 'Authorization: Bearer <token>'), or use an SSH tunnel to 127.0.0.1.\n",
+    );
+    process.exit(1);
+  }
+
   const server = createOdbcServer();
   server.listen(port, host, () => {
     process.stderr.write(`ODBC REST Server listening on http://${host}:${port}\n`);
     process.stderr.write(`OS: ${PATHS.os}\n`);
     process.stderr.write(`System DSN: ${PATHS.system_dsn}\n`);
+    process.stderr.write(`Auth: ${AUTH_TOKEN ? "bearer token required" : "none (loopback only)"}\n`);
   });
 
   process.on("SIGINT",  () => { process.stderr.write("\nStopped.\n"); server.close(); process.exit(0); });
