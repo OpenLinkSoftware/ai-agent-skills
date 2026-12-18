@@ -1,5 +1,17 @@
 # Changelog — openlink-license-manager
 
+## v1.6.0 — 2026-12-18
+
+### Fixed
+- Step 1 Check B no longer runs `sudo -n /usr/local/bin/oplmgr +stop` to test for passwordless sudo. On hosts where passwordless sudo was already configured, that check stopped the License Manager before the user had confirmed anything. It now uses `sudo -n -l <command>` (list mode), which executes nothing.
+
+### Changed
+- Step 1 Check A no longer creates the `/usr/local/bin/oplmgr` symlink automatically. It shows the `sudo ln -s` command and runs it only with the user's confirmation.
+
+### Added
+- Linux (systemd) variant of Check B: `sudo -n -l /bin/systemctl stop oplmgr.service`.
+- Warning never to probe sudo by running the real command.
+
 ## v1.5.0 — 2026-03-24
 
 ### Added
