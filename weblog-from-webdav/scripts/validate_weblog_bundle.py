@@ -138,6 +138,8 @@ CHECKS = {
         "If-None-Match",
         "WEBLOG_PAGE_CACHE_PUT",
         "WEBLOG_PAGE_CACHE_WARM",
+        '<meta property="uploadDate" content="%V"/>',
+        ',"uploadDate":"',
         "raw_cache_coll := concat (''{{DAV_COLLECTION}}#raw:'', raw_name);",
         "concat (''\"raw-'', raw_sig, ''\"'')",
         "weblog-page-cache-warm:%s",
@@ -307,6 +309,15 @@ def main() -> int:
         for needle in needles:
             if needle not in text:
                 missing.append(f"{rel}: missing marker {needle!r}")
+    # Conductor's statement splitter can skip the TARGET procedure when a
+    # comment above it holds a semicolon or an unmatched apostrophe.
+    upg = args.skill_dir / "templates/upgrade.sql"
+    if upg.exists():
+        for n, line in enumerate(upg.read_text(encoding="utf-8").split("\n"), 1):
+            if line.startswith("create procedure DB.DBA.TMP_WEBLOG_UPGRADE_TARGET"):
+                break
+            if line.lstrip().startswith("--") and (";" in line or line.count("'") % 2):
+                missing.append(f"templates/upgrade.sql:{n}: semicolon or unmatched apostrophe in a comment above the TARGET procedure")
     if missing:
         for item in missing:
             print(item, file=sys.stderr)

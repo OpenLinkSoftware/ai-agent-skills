@@ -1167,6 +1167,10 @@ CREATE PROCEDURE DB.DBA.WEBLOG_POST_RDFA (IN soc ANY, IN canonical VARCHAR, IN b
       r := concat (r, sprintf ('<link property="contentUrl" href="%V"/>', vid));
     if (poster <> '') r := concat (r, sprintf ('<link property="thumbnailUrl" href="%V"/>', poster));
     else if (img <> '') r := concat (r, sprintf ('<link property="thumbnailUrl" href="%V"/>', img));
+    -- Google requires uploadDate on a VideoObject (Search Console flags it
+    -- as a critical issue otherwise); the post's own publication date is
+    -- the best date the weblog has for a video embedded in it.
+    if (published <> '') r := concat (r, sprintf ('<meta property="uploadDate" content="%V"/>', published));
     r := concat (r, '</span>');
   }
   r := concat (r, sprintf ('<span property="isPartOf" typeof="Blog" resource="%V"><meta property="name" content="%V"/></span>', blog_url, blog_title));
@@ -1230,6 +1234,7 @@ CREATE PROCEDURE DB.DBA.WEBLOG_POST_JSONLD (IN soc ANY, IN canonical VARCHAR, IN
       r := concat (r, ',"contentUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (vid), '"}');
     if (poster <> '') r := concat (r, ',"thumbnailUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (poster), '"}');
     else if (img <> '') r := concat (r, ',"thumbnailUrl":{"@id":"', DB.DBA.WEBLOG_JSON_ESC (img), '"}');
+    if (published <> '') r := concat (r, ',"uploadDate":"', DB.DBA.WEBLOG_JSON_ESC (published), '"');
     r := concat (r, '}');
   }
   r := concat (r, ',"isPartOf":{"@type":"Blog","@id":"', DB.DBA.WEBLOG_JSON_ESC (blog_url), '","name":"', DB.DBA.WEBLOG_JSON_ESC (blog_title), '"}');
