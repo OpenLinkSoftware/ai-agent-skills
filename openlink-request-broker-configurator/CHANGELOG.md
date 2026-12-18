@@ -1,5 +1,20 @@
 # Changelog — openlink-request-broker-configurator
 
+## v1.2.0 — 2026-12-18
+
+### Fixed
+- www_sv calls no longer use `curl -u <uid>:<pwd>`. The password was a command-line argument, visible to every local user in the process list. Calls now pipe a curl config with the login into `curl -K -` (`wwwsv_auth` helper); `printf` is a shell builtin, so the values never appear in process arguments.
+- The Python `brkbook?mode=plain` example passes credentials to curl on stdin instead of in its argument list.
+
+### Added
+- Guidance to send `[generic_*]` `UserID`/`Password` POST fields through the stdin config, never with `-d`.
+- README note that `references/odbc-dsn-examples.md` points to reference files that ship with `iodbc-dsn-manager` 2.x.
+
+## v1.1.0
+
+### Added
+- Agent binary version detection (C8: `<agent>_mv +version` / `-?` / `--version`).
+
 ## v1.0.0 — 2026-03-24
 
 ### Added

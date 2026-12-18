@@ -52,10 +52,12 @@ Configure and manage the OpenLink Request Broker (`oplrqb`) rule book (`oplrqb.i
 
 | Skill | Purpose |
 |---|---|
-| `iodbc-dsn-manager` | Configure ODBC DSNs on the host OS |
+| `iodbc-dsn-manager` (2.x or later) | Configure ODBC DSNs on the host OS. `references/odbc-dsn-examples.md` points to its `references/mt-dsn-parameters.md` and `references/connection-string-formats.md`, which older 1.x installs lack. |
 | `openlink-license-manager` | Start, stop, and manage the OpenLink License Manager daemon |
 | `openlink-license-reader` | Read and inspect OpenLink `.lic` license files |
 
 ## Version
+
+**1.2.0** — www_sv credentials passed to curl on stdin, never on the command line or in URLs.
 
 **1.0.0** — Initial release. ODBC and JDBC agent configuration wizards with host DSN discovery and JDBC driver auto-detection. Full rule book management via www_sv HTTP (Mode C) and direct file access (Mode A).
