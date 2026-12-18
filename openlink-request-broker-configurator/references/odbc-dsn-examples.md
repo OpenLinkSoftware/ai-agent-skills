@@ -52,7 +52,7 @@ for name, info in list_dsns().items():
 ### Reading DSNs (Mode C — www_sv)
 
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/odbcdsn
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/odbcdsn
 ```
 
 Parse the HTML response for DSN names, or use the Mode A method above for a clean list.

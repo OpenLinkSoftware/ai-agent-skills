@@ -56,14 +56,14 @@ Run these checks in order before attempting any privileged command. Claude Code 
 ls -la /usr/local/bin/oplmgr 2>/dev/null && echo "symlink OK" || echo "symlink MISSING"
 ```
 
-**If symlink is MISSING**, attempt to create it automatically:
+**If symlink is MISSING**, show the user this command and ask for confirmation before running it. It writes to a system directory with `sudo`, so never run it without the user's explicit agreement:
 
 ```bash
-sudo ln -s "/Library/Application Support/openlink/bin/oplmgr" /usr/local/bin/oplmgr
+sudo -n ln -s "/Library/Application Support/openlink/bin/oplmgr" /usr/local/bin/oplmgr
 ```
 
-- If this `sudo` succeeds (passwordless sudo already configured for another rule or user is root): proceed.
-- If this `sudo` fails with a password prompt error: inform the user and ask them to run the command in Terminal.app:
+- If the user agrees and this `sudo -n` succeeds (passwordless sudo already configured for another rule, or the user is root): proceed.
+- If it fails with `sudo: a password is required`, or the user prefers to do it themselves: ask them to run the command in Terminal.app:
   ```bash
   sudo ln -s "/Library/Application Support/openlink/bin/oplmgr" /usr/local/bin/oplmgr
   ```
@@ -75,11 +75,21 @@ On Linux: no symlink is needed if the binary path already contains no spaces (e.
 
 ### Check B — Passwordless sudo for `/usr/local/bin/oplmgr`
 
+This check must never run `oplmgr` itself. Use `sudo -l` (list mode), which only asks sudo whether the command is permitted and executes nothing:
+
 ```bash
-sudo -n /usr/local/bin/oplmgr +stop 2>&1; echo "exit:$?"
-# exit:0 or a non-password error = passwordless sudo OK
+# macOS (and Linux manual installs, using the space-free oplmgr path)
+sudo -n -l /usr/local/bin/oplmgr +stop 2>&1; echo "exit:$?"
+
+# Linux (systemd)
+sudo -n -l /bin/systemctl stop oplmgr.service 2>&1; echo "exit:$?"
+
+# exit:0 and the command path echoed back = passwordless sudo OK for that command
 # "sudo: a password is required" = NOT configured
+# exit:1 with no output = sudo rule does not cover this command
 ```
+
+> **Never** probe passwordless sudo by running the real command (for example `sudo -n oplmgr +stop`). Where passwordless sudo is already configured, that stops the License Manager before the user has confirmed anything, and every product licensed through it can drop to a demo licence.
 
 **If passwordless sudo is NOT configured**, stop and inform the user:
 
@@ -280,8 +290,8 @@ When invoked:
 ⛔ **PRE-BUILD CHECK**: Before producing output, re-read the relevant workflow section above and re-read any checklists or verification gates defined in this skill. Confirm each checklist item before writing output. Build to pass — do not retro-fit. Apply the CLAUDE.md Anti-Drift Protocol: re-read spec section before build, gate-first validation, section-by-section delivery.
 
 1. Run Step 0 — detect OS and (on Linux) init system
-2. Run Step 1, Check A — verify symlink exists; attempt to create it automatically if missing
-3. Run Step 1, Check B — verify passwordless sudo; halt with setup instructions if not configured
+2. Run Step 1, Check A — verify symlink exists; if missing, show the `ln -s` command and create it only with the user's confirmation
+3. Run Step 1, Check B — verify passwordless sudo with `sudo -n -l` (never by running `oplmgr`); halt with setup instructions if not configured
 4. Run Step 2 — show the relevant command(s) and ask for confirmation
 5. Execute on confirmation — run the command
 6. Run Step 5 — show status output
@@ -305,6 +315,8 @@ When invoked:
 ---
 
 ## Version
+**1.6.0** — Check B now probes passwordless sudo with `sudo -n -l` (list mode) instead of running `oplmgr +stop`, which stopped the License Manager on hosts where passwordless sudo was already configured. Check A no longer creates the `/usr/local/bin/oplmgr` symlink without asking: it shows the command and runs it only on the user's confirmation. Added a Linux (systemd) variant of Check B.
+
 **1.5.0** — License directory validation added before `+start` on macOS/Linux: checks existence and presence of `.lic` files; halts with actionable message when `$OPL_LICENSE_DIR` is unset and the OS default path is missing or empty. Added troubleshooting row for `+directory` path missing or empty.
 
 **1.4.0** — macOS/Linux start now detects version and derives `+directory` value before issuing `+start` (v1.3.6+ only). Windows: PowerShell `Start-Service`/`Stop-Service` added as Priority 1; net/sc demoted to Priority 2 fallback.

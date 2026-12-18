@@ -64,62 +64,71 @@ pkill -f www_sv
 
 ## Curl Examples
 
-Replace `<uid>`, `<pwd>` with www_sv credentials.
+`wwwsv_auth` passes the www_sv login to curl on stdin (see `SKILL.md`, Step 0 **Credentials**), so it never appears on the command line or in a URL:
+
+```bash
+# Escape a value for a double-quoted curl config string
+cq() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
+# Emit the www_sv Basic-auth line from the environment
+wwwsv_auth() { printf 'user = "%s:%s"\n' "$(cq "$WWW_SV_USER")" "$(cq "$WWW_SV_PASSWORD")"; }
+
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkver
+```
 
 ### View rulebook (plain text — for parsing)
 ```bash
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkbook?mode=plain"
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkbook?mode=plain"
 ```
 
 ### Download rulebook as file
 ```bash
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkbook?mode=save" \
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkbook?mode=save" \
   -o /tmp/oplrqb_backup.ini
 ```
 
 ### View broker version
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkver
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkver
 ```
 
 ### View broker log
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brklog
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brklog
 ```
 
 ### View active connections
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkconn
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkconn
 ```
 
 ### Reinitialize broker (reload rulebook)
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkinit
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkinit
 ```
 
 ### View all agent sections
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkagents
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkagents
 ```
 
 ### View one agent section
 ```bash
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkagents?agent=generic_odbc"
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkagents?agent=generic_odbc"
 ```
 
 ### View mapping rules
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkmaped
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkmaped
 ```
 
 ### View Domain Aliases
 ```bash
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkalias?atype=Domain+Aliases"
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkalias?atype=Domain+Aliases"
 ```
 
 ### View host DSNs (for ODBC wizard)
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/odbcdsn
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/odbcdsn
 ```
 
 ---
@@ -147,7 +156,7 @@ curl -s -u <uid>:<pwd> http://localhost:8000/scripts/odbcdsn
 
 Example:
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brksetup \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brksetup \
   -d "Listen=5001&MaxAgents=0&HostNameResolver=Yes&BrokerTimeout=30"
 ```
 
@@ -176,7 +185,7 @@ curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brksetup \
 
 Example — create DSN-specific ODBC agent:
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkagents \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkagents \
   -d "agent=generic_odbc_MyDSN&Program=odbc_mv&Environment=ODBC&ReUse=always&Database=MyDSN&Description=ODBC+agent+for+MyDSN"
 ```
 
@@ -202,19 +211,19 @@ Example — update JDBC slot CLASSPATH via Environment section edit (use brksetu
 
 Example — add DSN-specific ODBC rule:
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkmaped \
   -d "action=add&domain=odbc&db=MyDSN&uid=*&opsys=*&machine=*&appl=*&mode=*&target=generic_odbc_MyDSN"
 ```
 
 Example — add JDBC rule:
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkmaped \
   -d "action=add&domain=jdbc14&db=*&uid=*&opsys=*&machine=*&appl=*&mode=*&target=generic_jdbc14"
 ```
 
 Example — delete rule at index 3:
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkmaped \
   -d "action=delete&rule=3"
 ```
 
@@ -231,13 +240,13 @@ curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
 
 Example — add a Domain Alias for a custom JDBC driver:
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkalias \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkalias \
   -d "atype=Domain+Aliases&action=add&key=PostgreSQL+JDBC&value=jdbc14"
 ```
 
 Example — add a Domain Alias for a DSN name:
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkalias \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkalias \
   -d "atype=Domain+Aliases&action=add&key=MyDSN&value=odbc_mydsn"
 ```
 
@@ -249,11 +258,11 @@ www_sv returns HTML for all endpoints. To detect success or failure programmatic
 
 ```bash
 # Check for success
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkmaped \
   -d "action=add&..." | grep -i "configuration updated\|successfully"
 
 # Check for failure
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkmaped \
   -d "action=add&..." | grep -i "failed\|error\|sorry"
 ```
 
@@ -261,9 +270,14 @@ For the plain-text rulebook, pipe directly to Python configparser:
 ```python
 import subprocess, configparser, io
 
+def curl_config_quote(v):
+    return v.replace('\\', '\\\\').replace('"', '\\"')
+
+# Credentials go to curl on stdin (-K -), never in its argument list
+auth = f'user = "{curl_config_quote(uid)}:{curl_config_quote(pwd)}"\n'
 result = subprocess.run(
-    ['curl', '-s', '-u', f'{uid}:{pwd}', 'http://localhost:8000/scripts/brkbook?mode=plain'],
-    capture_output=True, text=True
+    ['curl', '-s', '-K', '-', 'http://localhost:8000/scripts/brkbook?mode=plain'],
+    input=auth, capture_output=True, text=True
 )
 cfg = configparser.RawConfigParser(strict=False, delimiters=('=',))
 cfg.read_string(result.stdout)

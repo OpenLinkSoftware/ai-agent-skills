@@ -83,19 +83,45 @@ sleep 2 && curl -s http://localhost:8000/ | grep -i openlink
 OpenLink's built-in HTTP configuration server. Provides wizard-based DSN management for all DSN types (MT, Virtuoso, Unix Lite) via a web interface backed by Tcl scripts that read/write `odbc.ini` directly.
 
 **Base URL:** `http://localhost:8000`
-**Auth:** HTTP Basic — ask user for credentials at start of session. Never store or write passwords to disk.
+**Auth:** HTTP Basic. See **C0. Credential handling** below — every call in this mode uses it.
 **→ Full endpoint reference:** Read `references/www_sv-endpoints.md`
 **→ MT DSN parameters and server type templates:** Read `references/mt-dsn-parameters.md`
 
+### C0. Credential handling (read before any www_sv call)
+
+Never put a password where other processes, logs or history can see it:
+- **not on a command line** — no `curl -u <uid>:<pwd>`; command-line arguments are visible to every local user (`ps`) while the command runs;
+- **not in a URL** — no `http://admin:<pwd>@host/…` and no `?pwd=…` query parameters; URLs end up in server logs, proxy logs and shell history;
+- **not in a file** — never write credentials to disk.
+
+Have the user put the www_sv login in the environment the agent runs in (`WWW_SV_USER`, `WWW_SV_PASSWORD`), or type it at an interactive prompt (`read -rs WWW_SV_PASSWORD`). Then pass it to curl on **stdin as a curl config** (`-K -`). `printf` is a shell builtin, so the values never appear in any process's arguments:
+
+```bash
+# Escape a value for a double-quoted curl config string
+cq() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
+# Emit the www_sv Basic-auth line
+wwwsv_auth() { printf 'user = "%s:%s"\n' "$(cq "$WWW_SV_USER")" "$(cq "$WWW_SV_PASSWORD")"; }
+
+# GET
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/odbcdsn
+
+# POST: put secret form fields in the same stdin config, never in -d arguments
+{ wwwsv_auth
+  printf 'data-urlencode = "field=%s"\n' "$(cq "$VALUE")"
+} | curl -s -K - http://localhost:8000/scripts/<script>
+```
+
+Non-secret fields may still be passed with `-d` on the command line. Database credentials (`uid`/`pwd`, `vUID`/`vPWD`, `Password`) always go through stdin.
+
 ### C1. List All DSNs
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/odbcdsn
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/odbcdsn
 ```
 Parse the HTML response for DSN names and driver assignments. Present as a table grouped by DSN type (MT / Virtuoso / Unix Lite / other).
 
 ### C2. Inspect a DSN
 ```bash
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/odbcdsn?dsn=<name>"
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/odbcdsn?cmd=Edit&DSN=<url-encoded-name>"
 ```
 Extract and display all parameters for the named DSN.
 
@@ -111,8 +137,8 @@ Step through the four wizard tabs, collecting parameters:
 | 4 — Options | `/scripts/wod` | Database, FetchBufferSize, ReadOnly, DeferLongFetch |
 
 ```bash
-# Submit completed DSN form
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/odbcdsn \
+# Submit completed DSN form (no secrets in these fields)
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/odbcdsn \
   -d "action=add&dsn=<name>&driver=<driver>&Host=<host>&Port=<port>&ServerType=<type>&Database=<db>"
 ```
 
@@ -123,18 +149,34 @@ For Unix Lite DSNs use `/scripts/udbcdsn`.
 
 ### C4. Edit a DSN
 ```bash
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/odbcdsn \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/odbcdsn \
   -d "action=edit&dsn=<name>&<param>=<value>..."
 ```
 
 ### C5. Test a DSN
-```bash
-# Connection test
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/dsntest?dsn=<name>&uid=<u>&pwd=<p>"
 
-# Interactive SQL test
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/oplisql?dsn=<name>&uid=<u>&pwd=<p>&sql=SELECT+'Connected'"
+The connection test is the `test` branch of `/scripts/odbcdsn` (there is no `/scripts/dsntest` script; `dsntest.tcl` is an include). The SQL tool `/scripts/oplisql` reads `vDSN`, `vUID`, `vPWD`, `vSQL` and `vROW`. Both read POST form data, so send the database login in the request body via stdin, never in the URL:
+
+```bash
+# Connection test — returns "Connected OK" or "Connect Failed"
+{ wwwsv_auth
+  printf 'data-urlencode = "test=1"\n'
+  printf 'data-urlencode = "dsn=%s"\n' "$(cq "$DSN")"
+  printf 'data-urlencode = "uid=%s"\n' "$(cq "$DB_UID")"
+  printf 'data-urlencode = "pwd=%s"\n' "$(cq "$DB_PWD")"
+} | curl -s -K - http://localhost:8000/scripts/odbcdsn
+
+# SQL test
+{ wwwsv_auth
+  printf 'data-urlencode = "vDSN=%s"\n' "$(cq "$DSN")"
+  printf 'data-urlencode = "vUID=%s"\n' "$(cq "$DB_UID")"
+  printf 'data-urlencode = "vPWD=%s"\n' "$(cq "$DB_PWD")"
+  printf 'data-urlencode = "vSQL=%s"\n' "SELECT 'Connected'"
+  printf 'data-urlencode = "vROW=10"\n'
+} | curl -s -K - http://localhost:8000/scripts/oplisql
 ```
+
+> Treat the Admin Assistant port (8000) as sensitive: keep it bound to localhost or restricted with `[Hosts]` in `www_sv.ini`, and do not expose it to untrusted networks.
 
 ### C6. List Available Server Type Templates
 ```bash
@@ -151,13 +193,13 @@ for s in cfg.sections():
 ### C7. Request Broker Administration
 ```bash
 # View broker config
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brksetup
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brksetup
 
 # View broker logs
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brklog
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brklog
 
 # Broker version
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkver
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkver
 ```
 
 ---
@@ -191,8 +233,10 @@ Ask the user for the base URL (e.g. `http://192.168.1.10:8899`), then use `WebFe
 
 ### Start the REST server (on the ODBC machine)
 ```bash
-python3 /usr/local/share/odbc-rest-server/odbc_rest_server.py --host 0.0.0.0 --port 8899
+python3 /usr/local/share/odbc-rest-server/odbc_rest_server.py --port 8899   # binds 127.0.0.1
 ```
+
+To reach it from another host, prefer an SSH tunnel (`ssh -L 8899:127.0.0.1:8899 <odbc-host>`) over binding to a network interface. If you must bind beyond localhost, set `ODBC_REST_TOKEN` in the server's environment first; the server then refuses to start without it and requires `Authorization: Bearer <token>` on every request.
 
 ### Install as launchd service (macOS)
 ```bash
@@ -202,7 +246,7 @@ launchctl load ~/Library/LaunchAgents/com.openlink.odbc-rest-server.plist
 curl http://127.0.0.1:8899/health
 ```
 
-> **Security note:** Bind to `127.0.0.1` by default. Use `--host 0.0.0.0` on trusted networks only.
+> **Security note:** The bridge runs SQL you send to `/test` with the credentials you supply, and `/dsn/<name>` shows DSN settings (password-like values are returned as `<redacted>`). Bind to `127.0.0.1` (the default). Binding to any other address requires `ODBC_REST_TOKEN`, and callers must send `Authorization: Bearer $ODBC_REST_TOKEN`.
 
 ---
 
@@ -322,7 +366,7 @@ Always post-process full IRI output with Python to apply CURIE substitutions bef
 |---|---|---|
 | List DSNs | `curl .../scripts/odbcdsn` | Read `odbc.ini` `[ODBC Data Sources]` |
 | Inspect DSN | `curl .../scripts/odbcdsn?dsn=<name>` | Read named section from `odbc.ini` |
-| Test connection | `curl .../scripts/dsntest?dsn=...` | `iodbctest` / `isql` |
+| Test connection | POST `test=1` to `/scripts/odbcdsn` (C5) | `iodbctest` / `isql` |
 | Create DSN | Wizard via `/scripts/wods` → `wost` → `woco` → `wod` | Edit `odbc.ini` |
 | Server type templates | `/scripts/wost` or `template.ini` | `references/mt-dsn-parameters.md` |
 | Broker admin | `/scripts/brksetup`, `/scripts/brklog` | N/A |
@@ -368,4 +412,6 @@ When invoked:
 The `COMMAND_TEXT_ON_ERROR=OFF` safe setting applies only when the executable is OpenLink's native Virtuoso `isql` client; `OFF` is the supported spelling for internal value `0`. The unixODBC/iODBC `isql` and `iodbctest` commands in this skill do not use that Virtuoso client option. Identify the client before adding it.
 
 ## Version
+**2.2.0** — Credential safety. www_sv calls pass the Admin Assistant login to curl on stdin (`-K -`) instead of `curl -u <uid>:<pwd>`, and database credentials for DSN tests go in the POST body instead of URL query parameters. Corrected the DSN test endpoint (the `test` branch of `/scripts/odbcdsn`; there is no `/scripts/dsntest`) and the `oplisql` field names (`vDSN`, `vUID`, `vPWD`, `vSQL`, `vROW`). REST bridges: password-like DSN/driver attributes are redacted, binding to a non-loopback address requires `ODBC_REST_TOKEN` (Bearer auth), and `iodbctest` receives the connection string on stdin rather than as an argument. The documented start command no longer binds to `0.0.0.0`.
+
 **2.1.0** — Adds native Windows Mode W (Microsoft ODBC Driver Manager), architecture-aware PowerShell DSN management, .NET connection tests and explicit Unix-only REST bridge guards. macOS/Linux retain Modes C → B → A. Windows procedures are documentation-backed; live Windows execution has not been verified in this macOS authoring environment.

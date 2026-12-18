@@ -45,4 +45,4 @@ Start, stop, restart, enable at boot, and check the status of the OpenLink Licen
 
 ## Version
 
-**1.5.0** — License directory validation, PowerShell priority on Windows, symlink self-healing, passwordless sudo pre-check, and `+directory` derivation for v1.3.6+.
+**1.6.0** — Passwordless sudo pre-check no longer runs `oplmgr` (uses `sudo -n -l`), and the `/usr/local/bin/oplmgr` symlink is created only with the user's confirmation. Builds on 1.5.0: license directory validation, PowerShell priority on Windows, and `+directory` derivation for v1.3.6+.

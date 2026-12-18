@@ -71,7 +71,18 @@ nohup "/Library/Application Support/openlink/bin/www_sv" > /tmp/www_sv.log 2>&1 
 sleep 2 && curl -s http://localhost:8000/ | grep -i openlink
 ```
 
-**Credentials:** www_sv uses HTTP Basic Authentication. Prompt for `uid` and `pwd` once at session start. Never write credentials to disk.
+**Credentials:** www_sv uses HTTP Basic Authentication. Never put the password on a command line (`curl -u <uid>:<pwd>` is visible to every local user in `ps`), in a URL (`http://admin:<pwd>@…`, `?pwd=`), or in a file. Have the user set `WWW_SV_USER` and `WWW_SV_PASSWORD` in the agent's environment, or type them at an interactive prompt (`read -rs WWW_SV_PASSWORD`), then pass them to curl on stdin as a curl config. `printf` is a shell builtin, so the values never appear in process arguments:
+
+```bash
+# Escape a value for a double-quoted curl config string
+cq() { local v=${1//\\/\\\\}; printf '%s' "${v//\"/\\\"}"; }
+# Emit the www_sv Basic-auth line from the environment
+wwwsv_auth() { printf 'user = "%s:%s"\n' "$(cq "$WWW_SV_USER")" "$(cq "$WWW_SV_PASSWORD")"; }
+
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkver
+```
+
+Every `wwwsv_auth | curl -s -K -` call below uses this pattern.
 
 ---
 
@@ -93,12 +104,12 @@ sleep 2 && curl -s http://localhost:8000/ | grep -i openlink
 ## Mode C — www_sv HTTP Admin Assistant (Preferred)
 
 Base URL: `http://localhost:8000`
-Auth: `-u <uid>:<pwd>` on every curl call.
+Auth: `wwwsv_auth | curl -s -K -` on every call (see Step 0 **Credentials**); never `-u <uid>:<pwd>`.
 
 ### C1. Discover Host DSNs (for ODBC Agent wizard)
 
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/odbcdsn
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/odbcdsn
 ```
 
 Parse the HTML response to extract DSN names, or use Mode A's configparser approach for a clean list.
@@ -106,24 +117,24 @@ Parse the HTML response to extract DSN names, or use Mode A's configparser appro
 ### C2. View Full Rulebook (plain text)
 
 ```bash
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkbook?mode=plain"
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkbook?mode=plain"
 ```
 
 Parse with Python `configparser.RawConfigParser(strict=False, delimiters=('=',))`.
 
 Download as file:
 ```bash
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkbook?mode=save" -o /tmp/oplrqb_backup.ini
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkbook?mode=save" -o /tmp/oplrqb_backup.ini
 ```
 
 ### C3. View / Edit Broker Global Settings
 
 ```bash
 # View
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brksetup
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brksetup
 
 # Edit — POST changed keys
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brksetup \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brksetup \
   -d "BinaryDirectory=%2FLibrary%2FApplication+Support%2Fopenlink%2Fbin&Listen=5001&MaxAgents=0&HostNameResolver=Yes"
 ```
 
@@ -133,30 +144,37 @@ curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brksetup \
 
 ```bash
 # List all agent sections
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkagents
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkagents
 
 # View one agent
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkagents?agent=generic_odbc"
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkagents?agent=generic_odbc"
 
 # Edit an agent — POST
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkagents \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkagents \
   -d "agent=generic_odbc_MyDSN&Program=odbc_mv&Environment=ODBC&ReUse=always&Database=MyDSN&Description=ODBC+agent+for+MyDSN"
 ```
 
 **POST fields:** `agent`, `Program`, `Description`, `CommandLine`, `Directory`, `Database`, `UserID`, `Password`, `ConnectOptions`, `ReadOnly`, `ServerOptions`, `OpsysLogin`, `ReUse`, `Environment`, `SSLKeyFile`, `SSLRequired`
 
+> Never pass `Password` (or `UserID`) with `-d` on the command line. Put them in the stdin config with the auth line:
+> ```bash
+> { wwwsv_auth
+>   printf 'data-urlencode = "Password=%s"\n' "$(cq "$AGENT_PWD")"
+> } | curl -s -K - -X POST http://localhost:8000/scripts/brkagents -d "agent=generic_odbc_MyDSN"
+> ```
+
 ### C5. View / Edit Mapping Rules
 
 ```bash
 # View
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkmaped
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkmaped
 
 # Add a rule
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkmaped \
   -d "action=add&domain=odbc&db=MyDSN&uid=*&opsys=*&machine=*&appl=*&mode=*&target=generic_odbc_MyDSN"
 
 # Delete a rule (by 1-based index)
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkmaped \
   -d "action=delete&rule=<index>"
 ```
 
@@ -166,10 +184,10 @@ curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkmaped \
 
 ```bash
 # View Domain Aliases
-curl -s -u <uid>:<pwd> "http://localhost:8000/scripts/brkalias?atype=Domain+Aliases"
+wwwsv_auth | curl -s -K - "http://localhost:8000/scripts/brkalias?atype=Domain+Aliases"
 
 # Add a Domain Alias
-curl -s -u <uid>:<pwd> -X POST http://localhost:8000/scripts/brkalias \
+wwwsv_auth | curl -s -K - -X POST http://localhost:8000/scripts/brkalias \
   -d "atype=Domain+Aliases&action=add&key=MyDB+JDBC&value=myjdbc"
 ```
 
@@ -179,19 +197,19 @@ Valid `atype` values: `Domain Aliases`, `Database Aliases`, `Opsys Aliases`, `Ma
 
 ```bash
 # Reinitialize broker (reload rulebook — preferred after edits)
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkinit
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkinit
 
 # View broker log
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brklog
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brklog
 
 # Broker version
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkver
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkver
 
 # Active connections
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkconn
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkconn
 
 # License info
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brklic
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brklic
 ```
 
 **Success detection:** POST responses contain "Configuration Updated" on success, "Sorry, this operation failed" on error.
@@ -326,7 +344,7 @@ When the user asks to configure ODBC agents:
 
 **Mode C:**
 ```bash
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/odbcdsn
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/odbcdsn
 ```
 Parse HTML for DSN names, or parse odbc.ini directly (Mode A method above).
 
@@ -474,7 +492,7 @@ Always confirm with the user before executing privileged commands.
 
 ```bash
 # Via www_sv (Mode C)
-curl -s -u <uid>:<pwd> http://localhost:8000/scripts/brkinit
+wwwsv_auth | curl -s -K - http://localhost:8000/scripts/brkinit
 
 # Via CLI (Mode A) — macOS
 "/Library/Application Support/openlink/bin/oplshut" +reinit
@@ -575,4 +593,6 @@ When invoked:
 ---
 
 ## Version
+**1.2.0** — Credential safety: all www_sv calls pass the login to curl on stdin (`wwwsv_auth | curl -s -K -`) instead of `curl -u <uid>:<pwd>`, which exposed the password to every local user via the process list. Agent `UserID`/`Password` POST fields go through the same stdin config. The Python rulebook example passes credentials to curl on stdin.
+
 **1.1.0** — Added agent binary version detection (C8: `<agent>_mv +version` / `-?` / `--version`, verified against odbc_mv, sqlite_mv, jdbc90_mv).

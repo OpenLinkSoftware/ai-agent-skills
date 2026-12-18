@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
 ODBC REST Server — wraps iODBC / unixODBC for remote access.
-Binds to 127.0.0.1:8899 by default (use --host 0.0.0.0 to expose on LAN).
+Binds to 127.0.0.1:8899 by default. Prefer an SSH tunnel for remote access.
+Binding to any non-loopback address requires the ODBC_REST_TOKEN environment
+variable; every request (except /health) must then send
+"Authorization: Bearer <token>".
 
 Endpoints:
   GET  /info              Driver manager version and config paths
@@ -13,12 +16,16 @@ Endpoints:
                           Body: {"dsn": "...", "uid": "...", "pwd": "...", "query": "..."}
 
 All responses are JSON. Errors return {"error": "..."} with an appropriate HTTP status.
+Password-like DSN/driver attributes are returned as "<redacted>".
 """
 
 import argparse
 import configparser
+import hmac
+import ipaddress
 import json
 import os
+import re
 import platform
 import shutil
 import subprocess
@@ -69,6 +76,23 @@ def get_paths():
 
 PATHS = get_paths()
 
+AUTH_TOKEN = os.environ.get("ODBC_REST_TOKEN", "")
+SECRET_KEY = re.compile(r"(pwd|passw|secret|token|api[_-]?key)", re.IGNORECASE)
+
+
+def redact(section: dict) -> dict:
+    """Hide password-like attribute values before returning a DSN/driver section."""
+    return {k: ("<redacted>" if SECRET_KEY.search(k) and v else v) for k, v in section.items()}
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
 
 # ---------------------------------------------------------------------------
 # ODBC config helpers
@@ -94,7 +118,7 @@ def inspect_dsn(name: str) -> dict | None:
     for key in ("system_dsn", "user_dsn"):
         cfg = read_ini(PATHS[key])
         if cfg.has_section(name):
-            return dict(cfg.items(name))
+            return redact(dict(cfg.items(name)))
     return None
 
 
@@ -109,7 +133,7 @@ def list_drivers() -> dict:
 def inspect_driver(name: str) -> dict | None:
     cfg = read_ini(PATHS["system_driver"])
     if cfg.has_section(name):
-        return dict(cfg.items(name))
+        return redact(dict(cfg.items(name)))
     return None
 
 
@@ -150,8 +174,12 @@ def test_connection(dsn: str, uid: str, pwd: str, query: str = "SELECT 'OK'") ->
     Run a non-interactive connection test.
     Tries iodbctest first (macOS primary), falls back to isql.
     """
+    if any("\n" in v or "\r" in v for v in (dsn, uid, pwd)):
+        return {"success": False, "error": "dsn, uid and pwd must not contain line breaks"}
+    # The connection string (with PWD) goes to iodbctest on stdin, never in its
+    # argument list, where any local user could read it with ps.
     conn_str = f"DSN={dsn};UID={uid};PWD={pwd}"
-    sql_input = f"{query};\nquit\n"
+    sql_input = f"{conn_str}\n{query};\nquit\n"
     errors = []
 
     # --- Try iodbctest ---
@@ -160,14 +188,17 @@ def test_connection(dsn: str, uid: str, pwd: str, query: str = "SELECT 'OK'") ->
         if binary and Path(binary).exists():
             try:
                 result = subprocess.run(
-                    [str(binary), conn_str],
+                    [str(binary)],
                     input=sql_input,
                     capture_output=True,
                     text=True,
                     timeout=15,
                 )
                 output = result.stdout + result.stderr
-                success = "Driver connected!" in output
+                # Older iODBC prints "Driver connected!"; 3.52.x prints "Driver: <version>".
+                # A failed connect prints "SQLDriverConnect = ..." / "ODBC_Connect = ...".
+                success = ("Driver connected!" in output or "Driver: " in output) \
+                    and "ODBC_Connect =" not in output
                 return {
                     "driver_manager": "iODBC",
                     "binary": str(binary),
@@ -181,6 +212,8 @@ def test_connection(dsn: str, uid: str, pwd: str, query: str = "SELECT 'OK'") ->
             break  # only try one iodbctest variant
 
     # --- Try isql ---
+    # Note: unixODBC isql only accepts UID/PWD as arguments, so they are briefly
+    # visible to local users in the process list. Prefer iodbctest where available.
     if PATHS["isql"]:
         try:
             result = subprocess.run(
@@ -236,9 +269,21 @@ class ODBCHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return {}
 
+    def authorized(self, path: str) -> bool:
+        if not AUTH_TOKEN or path == "/health":
+            return True
+        header = self.headers.get("Authorization", "")
+        if header.startswith("Bearer ") and hmac.compare_digest(
+                header[len("Bearer "):].encode(), AUTH_TOKEN.encode()):
+            return True
+        self.send_error_json("Unauthorized", 401)
+        return False
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path).rstrip("/")
+        if not self.authorized(path):
+            return
 
         if path == "/info":
             self.send_json(get_info())
@@ -274,6 +319,8 @@ class ODBCHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path).rstrip("/")
+        if not self.authorized(path):
+            return
 
         if path == "/test":
             body = self.read_body()
@@ -301,15 +348,23 @@ class ODBCHandler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description="ODBC REST Server")
     parser.add_argument("--host", default="127.0.0.1",
-                        help="Bind address (default: 127.0.0.1)")
+                        help="Bind address (default: 127.0.0.1). Non-loopback "
+                             "addresses require ODBC_REST_TOKEN to be set.")
     parser.add_argument("--port", type=int, default=8899,
                         help="Port (default: 8899)")
     args = parser.parse_args()
+
+    if not is_loopback(args.host) and not AUTH_TOKEN:
+        raise SystemExit(
+            f"Refusing to bind to {args.host} without authentication. Set ODBC_REST_TOKEN "
+            "(clients send 'Authorization: Bearer <token>'), or use an SSH tunnel to 127.0.0.1."
+        )
 
     server = HTTPServer((args.host, args.port), ODBCHandler)
     print(f"ODBC REST Server listening on http://{args.host}:{args.port}", file=sys.stderr)
     print(f"OS: {PATHS['os']}", file=sys.stderr)
     print(f"System DSN: {PATHS['system_dsn']}", file=sys.stderr)
+    print(f"Auth: {'bearer token required' if AUTH_TOKEN else 'none (loopback only)'}", file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
