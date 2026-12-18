@@ -1,0 +1,100 @@
+@prefix sh:     <http://www.w3.org/ns/shacl#> .
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix schema: <http://schema.org/> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+@prefix oplofr: <http://www.openlinksw.com/ontology/offers#> .
+@prefix opllic: <http://www.openlinksw.com/ontology/licenses#> .
+@prefix oplshop: <http://www.openlinksw.com/ontology/shop#> .
+@prefix wdrs:   <http://www.w3.org/2007/05/powder-s#> .
+@prefix gr:     <http://purl.org/goodrelations/v1#> .
+@prefix skos:   <http://www.w3.org/2004/02/skos/core#> .
+
+# Same shape as resource-access-offers-generator's DocumentShape -- schema:CreativeWork
+# is generic, no IRI-pattern conflict, so it's safe to re-declare here rather than
+# depend on the sibling skill's shacl/ directory existing at a known relative path.
+<#DocumentShape> a sh:NodeShape ;
+    sh:targetClass schema:CreativeWork ;
+    sh:property [ sh:path schema:name ; sh:minCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path schema:author ; sh:minCount 1 ] ;
+    sh:property [ sh:path schema:datePublished ; sh:minCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [ sh:path schema:dateModified ; sh:minCount 1 ; sh:datatype xsd:dateTime ] .
+
+<#ManagedServicePriceSpecificationShape> a sh:NodeShape ;
+    sh:targetClass schema:UnitPriceSpecification ;
+    sh:pattern "^http://data\\.openlinksw\\.com/oplweb/offer-unitprice/ManagedService.+PriceSpecification#this$" ;
+    sh:property [ sh:path schema:priceCurrency ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path schema:price ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:decimal ] ;
+    sh:property [ sh:path schema:validFrom ; sh:minCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [ sh:path schema:validThrough ; sh:minCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [ sh:path wdrs:describedby ; sh:minCount 1 ; sh:class schema:CreativeWork ] ;
+    # Every Managed Service price is a recurring subscription -- interval/intervalCount
+    # are always required, unlike resource-access-offers-generator's optional pairing
+    # (which allows a one-time, interval-free price). There is no one-time Managed
+    # Service tier.
+    sh:property [ sh:path oplofr:interval ; sh:minCount 1 ; sh:in ("month" "year") ] ;
+    sh:property [ sh:path oplofr:intervalCount ; sh:minCount 1 ] .
+
+<#ManagedServiceOfferShape> a sh:NodeShape ;
+    sh:targetClass schema:Offer ;
+    sh:pattern "^http://data\\.openlinksw\\.com/oplweb/offer/Offer-ManagedService-[^-]+-.+#this$" ;
+    sh:property [ sh:path schema:itemOffered ; sh:minCount 1 ; sh:class opllic:ProductLicense ] ;
+    sh:property [ sh:path schema:priceSpecification ; sh:minCount 1 ] ;
+    sh:property [ sh:path schema:businessFunction ; sh:minCount 1 ; sh:hasValue gr:Sell ] ;
+    sh:property [ sh:path oplofr:offerNumber ; sh:minCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path schema:name ; sh:minCount 1 ] ;
+    sh:property [ sh:path schema:comment ; sh:minCount 1 ] ;
+    sh:property [ sh:path schema:description ; sh:minCount 1 ] ;
+    sh:property [ sh:path skos:prefLabel ; sh:minCount 1 ] ;
+    sh:property [ sh:path schema:validFrom ; sh:minCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [ sh:path schema:validThrough ; sh:minCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [ sh:path wdrs:describedby ; sh:minCount 1 ; sh:class schema:CreativeWork ] ;
+    sh:property [ sh:path rdf:type ; sh:minCount 1 ; sh:hasValue oplofr:SubscriptionOffer ] ;
+    sh:property [ sh:path oplofr:isMemberOf ; sh:minCount 1 ;
+        sh:hasValue <http://data.openlinksw.com/oplweb/OfferGroupManagedService#this> ] .
+
+<#ManagedServiceLicenseShape> a sh:NodeShape ;
+    sh:targetClass opllic:ManagedServiceLicense ;
+    sh:pattern "^http://data\\.openlinksw\\.com/oplweb/license/ManagedServiceLicense-[^-]+-.+#this$" ;
+    sh:property [ sh:path schema:name ; sh:minCount 1 ] ;
+    sh:property [ sh:path schema:description ; sh:minCount 1 ] ;
+    sh:property [ sh:path skos:prefLabel ; sh:minCount 1 ] ;
+    sh:property [ sh:path opllic:productLicenseOf ; sh:minCount 1 ;
+        sh:hasValue <http://data.openlinksw.com/oplweb/VirtuosoManagedService#this> ] ;
+    sh:property [ sh:path opllic:partOf ; sh:minCount 1 ] ;
+    sh:property [ sh:path opllic:hasDuration ; sh:minCount 1 ;
+        sh:in ( <http://data.openlinksw.com/oplweb/license/License-Duration#ongoing-subscription>
+                <http://data.openlinksw.com/oplweb/license/License-Duration#annual> ) ] ;
+    sh:property [ sh:path schema:image ; sh:minCount 1 ; sh:nodeKind sh:IRI ] ;
+    sh:property [ sh:path rdf:type ; sh:minCount 1 ; sh:hasValue opllic:ProductLicense ] ;
+    sh:property [ sh:path rdf:type ; sh:minCount 1 ; sh:hasValue opllic:SubscriptionLicense ] ;
+    sh:property [ sh:path wdrs:describedby ; sh:minCount 1 ; sh:class schema:CreativeWork ] ;
+    # Load-bearing for commissioning -- OPLSHOP.DBA.managed_service_commission_offer()
+    # signals a hard failure (SHOP5) if either is missing.
+    sh:property [ sh:path oplshop:managedServicePlanTier ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] ;
+    sh:property [ sh:path oplshop:awsRegion ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ] .
+
+# Duration <-> billing-cadence consistency: a month offer must use
+# #ongoing-subscription, a year offer must use #annual. Catches a copy-paste error
+# across tiers (e.g. an annual-priced tier accidentally left on the monthly Duration).
+<#ManagedServiceDurationConsistencyShape> a sh:NodeShape ;
+    sh:targetClass opllic:ManagedServiceLicense ;
+    sh:sparql [
+        sh:message "opllic:hasDuration must match the License's Offer's billing interval: month -> #ongoing-subscription, year -> #annual." ;
+        sh:select """
+            PREFIX schema: <http://schema.org/>
+            PREFIX opllic: <http://www.openlinksw.com/ontology/licenses#>
+            PREFIX oplofr: <http://www.openlinksw.com/ontology/offers#>
+            SELECT $this WHERE {
+                ?offer schema:itemOffered $this ;
+                       schema:priceSpecification ?price .
+                ?price oplofr:interval ?interval .
+                $this opllic:hasDuration ?duration .
+                BIND(
+                  (?interval = "month" && ?duration = <http://data.openlinksw.com/oplweb/license/License-Duration#ongoing-subscription>) ||
+                  (?interval = "year" && ?duration = <http://data.openlinksw.com/oplweb/license/License-Duration#annual>)
+                  AS ?ok
+                )
+                FILTER(!?ok)
+            }
+        """ ;
+    ] .
