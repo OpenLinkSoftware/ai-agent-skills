@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.4 — 2026-12-30
+
+- **New preset: OpenLink SemMedDB demo** (`semmed.demo.openlinksw.com/sparql`, Virtuoso), in the Featured group:
+  relations extracted from biomedical literature. Starter types Disease or Syndrome, Pharmacologic Substance and Gene
+  or Genome; searches Alzheimer, Aspirin, Insulin; entities Alzheimer's Disease, Aspirin, Insulin. Its
+  CORS allowlist admits only `https://linkeddata.uriburner.com`, so the preset works in the URIBurner-hosted app, not in
+  copies hosted elsewhere (see `references/endpoints.md`).
+
 ## 1.1.3 — 2026-11-30
 
 - **New preset: OpenLink GeoSPARQL demo** (`geosparql.demo.openlinksw.com/sparql`, Virtuoso), in the Featured group.
